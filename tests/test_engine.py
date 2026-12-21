@@ -77,6 +77,13 @@ def test_real_libass_layout_and_overflow(project,tmp_path):
     for run in layout["cues"][0]["runs"]:
         x,y,w,h=run["bounds"]
         assert x>=96 and x+w<=1920-96 and y>=72 and y+h<=1080-72
+    assert r"\kf" not in script
+    starts = {cue["lineId"]:cue["startUs"]+300000 for cue in project["cues"]}
+    filled, karaoke, _ = build_layout(path, vocal_starts=starts)
+    assert r"\kf" in karaoke
+    runs = filled["cues"][0]["runs"]
+    assert runs[0]["fillCs"][0] == (project["cues"][0]["startUs"]+305000)//10000
+    assert runs[-1]["fillCs"][1] == (project["cues"][0]["endUs"]+5000)//10000
     project["style"].update(canvasWidth=220,safeMarginXPx=100)
     path.write_text(json.dumps(project))
     with pytest.raises(EngineError,match="wide"):build_layout(path)

@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('kana', {
+  switchProject: value => ipcRenderer.invoke('project:switch',value),
   load: () => ipcRenderer.invoke('workspace:load'),
   saveDraft: value => ipcRenderer.invoke('draft:save', value),
   importText: () => ipcRenderer.invoke('lyrics:import'),

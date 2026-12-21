@@ -8,11 +8,16 @@ import {ReviewStep, ExportStep} from './ReviewStep';
 import './review.css';
 import './style.css';
 import './workflow.css';
+import './studio.css';
 
 const empty: Workspace = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 const freshProfile: ProfileInput = {name: '', baseUrl: '', model: '', kind: 'text', apiKey: ''};
 
-function App() {
+function Studio(){
+  const [session,setSession]=useState(0);
+  return <App key={session} restart={()=>setSession(s=>s+1)}/>;
+}
+function App({restart}:{restart:()=>void}) {
   const api = window.kana;
   const [workspace, setWorkspace] = useState<Workspace>(empty);
   const [page, setPage] = useState<WorkflowPage | 'settings'>('media');
@@ -55,6 +60,7 @@ function App() {
     const offGeneration = api.onGeneration(generation => setWorkspace(current => ({...current, generation})));
     return () => { offProgress(); offGeneration(); };
   }, []);
+  useEffect(()=>{window.scrollTo(0,0);},[page]);
   const reviewDirty = !!review && JSON.stringify(review)!==JSON.stringify(workspace.review);
   const dirty = workspace.text !== text || workspace.title !== title || workspace.source !== source;
   const savedProfile = workspace.profiles.find(p => p.id === form.id);
@@ -115,11 +121,13 @@ function App() {
   }
   async function chooseVideo() {
     if (!api) return;
+    if(reviewDirty||dirty){setError('请先保存歌词和校对，再更换视频');return;}
     setChoosingVideo(true);
     await action(async () => {
-      const video = await unwrap(api.chooseVideo());
-      if (!video) return;
-      setWorkspace(current => ({...current, video}));
+      const updated = await unwrap(api.chooseVideo());
+      if (!updated) return;
+      if(!title)setTitle(updated.title);
+      setWorkspace(updated);
       setAllowUpload(false); setReplace(false);
       setNotice(text.trim() ? 'MV 已导入，已有歌词已保留，请确认歌曲和版本一致' : 'MV 已导入，下一步准备歌词');
     });
@@ -213,23 +221,38 @@ function App() {
   }
   const wrongVideoCandidate = candidate?.source === 'asr' && candidate.details.videoId !== workspace.video?.id;
   const canApply = candidate && (!text.trim() || replace) && !busy && !wrongVideoCandidate;
+  async function switchSong(action:'new'|'copy'|'open',id?:string){
+    if(!api || busy || saving || choosingVideo)return;
+    if(dirty||reviewDirty||profileDirty){setError('请先保存歌词、校对或模型设置，再切换项目');return;}
+    setSaving(true);
+    try{await unwrap(api.switchProject({action,id}));restart();}
+    catch(error){fail(error);setSaving(false);}
+  }
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><span className="brand-mark">せ</span><div>seiko<small>日语注音字幕工作室</small></div></div>
+      <div className="brand"><span className="brand-mark"><i/><i/><i/><i/><i/></span><div>seiko<small>KTV STUDIO</small></div></div>
+      <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo}>
+        <legend>歌曲项目</legend>
+        <select aria-label="切换歌曲项目" value={workspace.projects?.[0].id??''} onChange={e=>switchSong('open',e.target.value)}>
+          <option value={workspace.projects?.[0].id??''}>{title||workspace.video?.name||'未命名项目'}</option>
+          {workspace.projects?.slice(1).map(p=><option key={p.id} value={p.id}>{p.title}</option>)}
+        </select>
+        <div><button onClick={()=>switchSong('new')}>＋ 新建</button><button onClick={()=>switchSong('copy')}>创建副本</button></div>
+      </fieldset>
       <WorkflowNav page={page} hasVideo={Boolean(workspace.video)} canReview={Boolean(workspace.generation?.lines.length)&&workspace.generation?.status!=='running'&&!busy} onNavigate={navigate}/>
-      <div className="sidebar-note"><span className="dot"/> 本地工作区<p>从一支 MV，<br/>到能读懂的每一句。</p></div>
-      <div className="build-label">开发预览 {__APP_VERSION__}<br/>生成 → 校对 → 导出</div>
+      <div className="sidebar-note"><span className="dot"/> {dirty||reviewDirty||profileDirty?'有未保存的更改':'本地工作区'}</div>
+      <div className="build-label">开发预览 {__APP_VERSION__}</div>
     </aside>
     <main>
       <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? 'macOS 桌面模式' : '浏览器界面预览'}</div></header>
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
-      {choosingVideo && <div role="status" className="notice">正在检测素材，请稍候…<button onClick={()=>action(async()=>{await unwrap(api!.cancel());})}>取消检测</button></div>}
+      {choosingVideo && <div role="status" className="notice">{progress||'正在检测素材，请稍候…'}<button onClick={()=>action(async()=>{await unwrap(api!.cancel());})}>取消检测</button></div>}
       {busy && page !== 'processing' && page !== 'lyrics' && <div role="status" className="notice">{progress || '任务处理中…'}<button onClick={()=>action(async()=>{await unwrap(api!.cancel());})}>取消任务</button></div>}
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onContinue={()=>setPage('lyrics')}/>
       : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
-      : page === 'review' && review ? <ReviewStep review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
+      : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <>
         <section className="page-heading"><div><p className="eyebrow">STEP 02 · LYRICS</p><h1>准备这支 MV 的歌词</h1><p>先确定唱的内容，下一步再生成字幕时间、平假名和伴奏。</p></div><button disabled={!ready || saving || !dirty} onClick={save}>{saving ? '保存中…' : dirty ? '保存草稿' : '草稿已保存'}</button></section>
@@ -293,4 +316,4 @@ function App() {
     </main>
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<Studio/>);

@@ -22,13 +22,15 @@ def inspect_video(path):
     video = videos[0]
     if video.get("color_transfer") in ("smpte2084", "arib-std-b67"):
         raise EngineError("MEDIA_UNSUPPORTED", "HDR tone mapping has not been validated")
-    frames = json.loads(run([executable("ffprobe"), "-v", "error", "-select_streams", str(video["index"]), "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,duration_time", "-of", "json", str(path)]))["frames"]
+    frames = json.loads(run([executable("ffprobe"), "-v", "error", "-select_streams", str(video["index"]), "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time", "-of", "json", str(path)]))["frames"]
     if not frames: raise EngineError("MEDIA_UNSUPPORTED", "No decoded video frames")
     origin = Fraction(frames[0]["best_effort_timestamp_time"])
     last = frames[-1]
-    if "duration_time" not in last:
+    # FFprobe 4.x names the decoded frame duration pkt_duration_time.
+    frame_duration = last.get("duration_time", last.get("pkt_duration_time"))
+    if not frame_duration or frame_duration == "N/A":
         raise EngineError("MEDIA_UNSUPPORTED", "Missing final frame duration")
-    duration = Fraction(last["best_effort_timestamp_time"]) + Fraction(last["duration_time"]) - origin
+    duration = Fraction(last["best_effort_timestamp_time"]) + Fraction(frame_duration) - origin
     times = [Fraction(f["best_effort_timestamp_time"]) for f in frames]
     deltas = [b-a for a, b in zip(times, times[1:])]
     audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
@@ -52,13 +54,13 @@ def normalized_audio(source, target, timeline, audio_index):
     run([executable("ffmpeg"), "-v", "error", "-nostdin", "-n", "-copyts", "-i", str(source), "-map", f"0:{audio_index}", "-af", filters, "-ac", "2", "-c:a", "pcm_s16le", str(target)])
 
 
-def export_video(project_path, destination, *, encoder="libx264"):
+def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None):
     project_path, destination = Path(project_path), Path(destination).resolve()
     sidecars = [destination.with_suffix(".ass"), destination.with_suffix(".layout.json")]
     if destination.suffix.lower() != ".mp4": raise EngineError("INPUT_INVALID", "Output must have .mp4 extension")
     if any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
     project = json.loads(project_path.read_text())
-    layout, ass, font = build_layout(project_path)
+    layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts)
     assets = {a["id"]: a for a in project["assets"]}
     media = project["media"]
     video_asset = assets[media["videoAssetId"]]
@@ -99,7 +101,9 @@ def export_video(project_path, destination, *, encoder="libx264"):
         )
         args += ["-filter_complex", filters, "-map", "[v]", "-map", "[a]", "-c:v", encoder]
         args += ["-crf", "18", "-preset", "fast"] if encoder == "libx264" else ["-b:v", "5M"]
-        args += ["-pix_fmt", "yuv420p", "-fps_mode", "vfr", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.6f}", "-movflags", "+faststart", str(temporary)]
+        version = run([args[0], "-version"]).splitlines()[0]
+        sync = "-vsync" if version.startswith((b"ffmpeg version 4.", b"ffmpeg version n4.")) else "-fps_mode"
+        args += ["-pix_fmt", "yuv420p", sync, "vfr", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.6f}", "-movflags", "+faststart", str(temporary)]
         run(args, cwd=tmp)
         info = probe(temporary)
         if len(info["streams"]) != 2 or {s["codec_type"] for s in info["streams"]} != {"video", "audio"}:

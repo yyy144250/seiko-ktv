@@ -24,7 +24,7 @@
 git tag -a v0.1.0 -m 'seiko v0.1.0'
 git push origin main
 git push origin v0.1.0
-.venv/bin/python scripts/publish_release.py dist/releases/v0.1.0 --repo yyy144250/seiko --notes docs/releases/v0.1.0.md
+.venv/bin/python scripts/publish_release.py dist/releases/v0.1.0 --repo yyy144250/seiko-ktv --notes docs/releases/v0.1.0.md
 ```
 
 发布脚本先建立草稿、上传 DMG/ZIP/manifest/校验清单，再核对 GitHub 返回的每个资产字节数和 SHA-256，通过后发布 prerelease。失败保留草稿，不暴露不完整下载；重试前检查已有草稿，不通过覆盖资产改变历史版本。大文件只作为 Release 附件上传，Git 仅保存源码、文档与小型资源。

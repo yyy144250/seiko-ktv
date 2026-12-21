@@ -27,7 +27,13 @@ def groups(line, mode):
     return result
 
 
-def build_layout(project_path):
+def fill_windows(start, end, count):
+    """Estimate equal time for each grapheme or ruby group, in ASS centiseconds."""
+    points = [start + (end-start)*i//count for i in range(count+1)]
+    return iter(zip(points, points[1:]))
+
+
+def build_layout(project_path, *, vocal_starts=None):
     project_path = Path(project_path)
     project = validate(json.loads(project_path.read_text()), for_export=True)
     s = project["style"]
@@ -86,9 +92,15 @@ def build_layout(project_path):
                 raise EngineError("LAYOUT_OVERFLOW", "Subtitle block exceeds vertical safe area")
             runs = []
             start, end = quantized_range(cue)
+            windows = None
+            if vocal_starts is not None:
+                vocal = max(start, (vocal_starts[cue["lineId"]] + 5000)//10000)
+                if vocal < end:
+                    windows = fill_windows(vocal, end, sum(map(len, rows)))
             for row, (base_h, ruby_h, base_top, ruby_top) in zip(rows, sizes):
                 x = (s["canvasWidth"] - row_width(row))/2
                 for unit in row:
+                    onset, finish = next(windows) if windows else (end, end)
                     for kind, text, metrics, size, origin_y, tint in [
                         ("body", unit["text"], unit["base"], s["fontSizePx"], y + ruby_h + (s["rubyGapPx"] if ruby_h else 0)-base_top, s["textColor"]),
                         ("ruby", unit["reading"], unit["ruby"], s["rubySizePx"], y-ruby_top, s["rubyColor"]),
@@ -98,7 +110,11 @@ def build_layout(project_path):
                         left = x + (unit["width"] - width)/2
                         run = {"kind": kind, "text": text, "x": left - dx, "y": origin_y, "size": size, "bounds": [left, origin_y+dy, width, height]}
                         runs.append(run)
-                        script += event(text, run["x"], run["y"], size, start, end, tint)
+                        if onset > start:
+                            script += event(text, run["x"], run["y"], size, start, onset, tint)
+                        if onset < end:
+                            run["fillCs"] = [onset, finish]
+                            script += event(text, run["x"], run["y"], size, onset, end, tint, max(1, finish-onset))
                     x += unit["width"] + gap
                 y += base_h + ruby_h + (s["rubyGapPx"] if ruby_h else 0) + s["lineGapPx"]
             output["cues"].append({"id": cue["id"], "startUs": cue["startUs"], "endUs": cue["endUs"], "runs": runs})

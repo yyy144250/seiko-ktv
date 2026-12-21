@@ -1,7 +1,37 @@
-import {useEffect,useRef,useState} from 'react';
-import type {Review,ReviewLine,ReviewMedia} from './types';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import type {GeneratedLine,Review,ReviewLine,ReviewMedia} from './types';
 import {displayRanges,leadInMs} from '../shared/timing.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
+
+function KaraokeControl({review,disabled,onChange}:{review:Review;disabled:boolean;onChange:(review:Review)=>void}) {
+  return <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.karaoke}
+    onChange={e=>onChange({...review,karaoke:e.target.checked})}/>
+    KTV 渐进变色（按句内文字组均分时长，非逐字听写）</label>;
+}
+
+function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];position:number}) {
+  const start=line.startUs??0, duration=Math.max(1,(line.endUs??0)-start);
+  const progress=Math.max(0,Math.min(1,(position*1e6-start)/duration));
+  const chars=Array.from(line.surface);
+  const groups:ReviewLine[]=[];
+  const segmenter=new Intl.Segmenter('ja',{granularity:'grapheme'});
+  function plain(text:string){
+    for(const {segment} of segmenter.segment(text))groups.push({...line,surface:segment,readings:[]});
+  }
+  let cursor=0;
+  for(const r of line.readings){
+    plain(chars.slice(cursor,r.start).join(''));
+    groups.push({...line,surface:chars.slice(r.start,r.end).join(''),readings:[{...r,start:0,end:r.end-r.start}]});
+    cursor=r.end;
+  }
+  plain(chars.slice(cursor).join(''));
+  return <>{groups.map((group,i)=>{
+    const remaining=100*(1-Math.max(0,Math.min(1,progress*groups.length-i)));
+    return <span className="sing-group" key={i}><LyricRuby line={group} mode={mode}/>
+      <span aria-hidden="true" style={{clipPath:'inset(-100% '+remaining+'% -20% 0)'}}><LyricRuby line={group} mode={mode}/></span>
+    </span>;
+  })}</>;
+}
 
 function LeadInControl({review,disabled,onChange}:{review:Review;disabled:boolean;onChange:(review:Review)=>void}) {
   return <div className="lead-in-control"><label className="label" htmlFor="subtitle-lead-in">字幕提前出现</label>
@@ -30,8 +60,8 @@ export function LyricRuby({line,mode}:{line:ReviewLine;mode:Review['mode']}) {
   }
   parts.push(chars.slice(cursor).join(''));return <span lang="ja">{parts}</span>;
 }
-export function ReviewStep({review,media,duration,busy,dirty,onChange,onSave,onContinue,onRefine}: {
-  review:Review;media:ReviewMedia|null;duration:number;busy:boolean;dirty:boolean;
+export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,onSave,onContinue,onRefine}: {
+  generated?:GeneratedLine[];review:Review;media:ReviewMedia|null;duration:number;busy:boolean;dirty:boolean;
   onChange:(review:Review)=>void;onSave:()=>void;onContinue:()=>void;
   onRefine:(id:string)=>Promise<{startUs:number;endUs:number;readings:ReviewLine['readings'];issues:string[]}|null>;
 }) {
@@ -47,6 +77,8 @@ export function ReviewStep({review,media,duration,busy,dirty,onChange,onSave,onC
   const video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),textArea=useRef<HTMLTextAreaElement>(null);
   const index=Math.min(selected,Math.max(0,review.lines.length-1));
   const line=review.lines[index],issues=timeIssues(review,duration);
+  const warnings=useMemo(()=>new Map(generated?.map(l=>[l.id,l.timing?.issues?.includes('zero-duration-token')?'部分字词时长为零':
+    l.timing?.issues?.includes('long-line-review')?'演唱超过 20 秒':''])),[generated]);
   const audible=listen==='original'?undefined:media?.[listen];
   const ranges=displayRanges(review.lines,review.leadInMs);
   const activeIndex=ranges.findIndex(l=>l.startUs!==null&&l.endUs!==null&&position*1e6>=l.startUs&&position*1e6<l.endUs);
@@ -64,9 +96,9 @@ export function ReviewStep({review,media,duration,busy,dirty,onChange,onSave,onC
     const timer=setTimeout(()=>setPlayError('视频画面加载超时。请尝试播放；若仍无画面，请确认素材可正常打开。'),15000);
     return()=>clearTimeout(timer);
   },[frameReady,media?.video]);
-  useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();
+  useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();if(review.karaoke)setPosition(v.currentTime);
     if(loop&&ranges[index]?.startUs!==null&&line?.endUs!==null&&line&&v.currentTime>=line.endUs!/1e6)seek(ranges[index].startUs!/1e6);
-  },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible]);
+  },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible,review.karaoke]);
   useEffect(()=>{
     const v=video.current,a=audio.current;if(!v||!a)return;
     if(!audible){a.pause();return;}
@@ -80,6 +112,24 @@ export function ReviewStep({review,media,duration,busy,dirty,onChange,onSave,onC
   function edit(patch:Partial<ReviewLine>){setUndo(current=>[...current.slice(-29),structuredClone(review)]);updateLine(patch);}
   function structural(operation:()=>Review){try{const next=operation();setUndo(current=>[...current.slice(-29),structuredClone(review)]);onChange(next);setSelected(Math.min(index,Math.max(0,next.lines.length-1)));setLoop(false);setSpan(null);setCursor(0);setEditError('');}catch(e){setEditError((e as Error).message);}}
   function undoEdit(){const previous=undo.at(-1);if(!previous)return;onChange({...previous,revision:review.revision});setSelected(Math.min(index,Math.max(0,previous.lines.length-1)));setUndo(undo.slice(0,-1));setLoop(false);}
+  useEffect(()=>{
+    function keydown(e:KeyboardEvent){
+      if(!line||busy||e.repeat||e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
+        (e.target instanceof HTMLElement && (e.target.closest('input,textarea,select,[contenteditable]')|| (e.code==='Space'&&e.target.closest('button,video,summary')))))return;
+      const now=Math.round((video.current?.currentTime??position)*1e6);
+      switch(e.code){
+        case 'Space': if(video.current?.paused)void play();else video.current?.pause();break;
+        case 'KeyI': edit({startUs:now});break;
+        case 'KeyO': edit({endUs:now});break;
+        case 'ArrowUp': select(Math.max(0,index-1));break;
+        case 'ArrowDown': select(Math.min(review.lines.length-1,index+1));break;
+        default:return;
+      }
+      e.preventDefault();
+    }
+    window.addEventListener('keydown',keydown);
+    return ()=>window.removeEventListener('keydown',keydown);
+  });
   if(!line)return <section className="editor-panel"><h1>歌词已全部删除</h1><p>可以撤销恢复内容，或保存这份空白校对草稿。</p><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button><button disabled={!dirty||busy} onClick={onSave}>保存校对</button></section>;
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 04 · REVIEW</p><h1>逐句校对</h1><p>播放 MV，检查歌词、时间和平假名。修改会单独保存，保留原始生成结果。</p></div><button disabled={busy||!dirty} onClick={onSave}>{dirty?'保存校对':'校对已保存'}</button></section>
@@ -92,17 +142,22 @@ export function ReviewStep({review,media,duration,busy,dirty,onChange,onSave,onC
           onPause={()=>audio.current?.pause()} onSeeked={()=>{sync();if(video.current&&!video.current.paused)playAudio();}} onSeeking={()=>{audio.current?.pause();sync();}} onVolumeChange={()=>{const v=video.current;if(!v)return;setVolume(v.volume);if(listen==='original')setMuted(v.muted);else if(!v.muted)v.muted=true;}} onRateChange={()=>{if(audio.current&&video.current)audio.current.playbackRate=video.current.playbackRate;}}
           onTimeUpdate={()=>{const v=video.current;if(!v)return;setPosition(v.currentTime);sync();if(loop&&ranges[index].startUs!==null&&line.endUs!==null&&v.currentTime>=line.endUs/1e6)seek(ranges[index].startUs!/1e6);}}/>
           {(!frameReady||buffering)&&!playError&&<div className="video-loading" role="status">{frameReady?'正在缓冲画面…':'正在加载视频画面…'}</div>}
-          {activeLine&&<div className="subtitle-overlay"><LyricRuby line={activeLine} mode={review.mode}/></div>}
+          {activeLine&&<div className="subtitle-overlay">{review.karaoke?<SingingLine line={activeLine} mode={review.mode} position={position}/>:<LyricRuby line={activeLine} mode={review.mode}/>}</div>}
         </div>
         <audio ref={audio} src={audible} preload="metadata" onError={()=>setPlayError('生成音轨读取失败，请检查产物是否仍存在')}/>
         {playError&&<p role="alert" className="warning">{playError}</p>}
-        <p className="help">此处为编辑预览；最终字体和排版由视频导出引擎渲染。</p>
+        <input className="timeline" type="range" aria-label="视频时间轴" min={0} max={duration} step={10000}
+          value={Math.round(position*1e6)} onChange={e=>{setLoop(false);seek(Number(e.target.value)/1e6);}}/>
+        <p className="help">空格 播放 / 暂停　 ↑ ↓ 切句　 I 起点　 O 终点（编辑框外）</p>
+        <div className="review-controls"><button onClick={()=>{if(ranges[index].startUs!==null)seek(ranges[index].startUs!/1e6);play();}}>播放本句</button><label className="checkbox"><input type="checkbox" checked={loop} disabled={!!issues[index]} onChange={e=>setLoop(e.target.checked)}/>循环本句</label><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button></div>
+        <div className="field-row"><strong>歌词列表 · {review.lines.filter(l=>l.confirmed).length}/{review.lines.length} 已确认</strong><label className="checkbox"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>仅待处理</label></div>
+        <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||(!l.confirmed?(warnings.get(l.id)||'待确认'):'已确认')}</small></div></button>)}</div>
+        <KaraokeControl review={review} disabled={busy} onChange={onChange}/>
+        <details className="play-settings"><summary>试听设置与字幕提前量</summary>
         <label className="label" htmlFor="listen-track">试听音轨</label><select id="listen-track" value={listen} onChange={e=>{setListen(e.target.value as typeof listen);setPlayError('');}}><option value="original">原声</option>{media?.instrumental&&<option value="instrumental">伴奏</option>}{media?.vocals&&<option value="vocals">人声</option>}</select>
         <div className="review-controls"><label htmlFor="preview-volume">试听音量</label><input id="preview-volume" type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/><button onClick={()=>setMuted(!muted)}>{muted?'开启声音':'静音试听'}</button><span>{position.toFixed(2)} 秒</span></div>
-        <div className="review-controls"><button onClick={()=>{if(ranges[index].startUs!==null)seek(ranges[index].startUs!/1e6);play();}}>播放本句</button><label className="checkbox"><input type="checkbox" checked={loop} disabled={!!issues[index]} onChange={e=>setLoop(e.target.checked)}/>循环本句</label><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button></div>
         <LeadInControl review={review} disabled={busy} onChange={onChange}/>
-        <div className="field-row"><strong>歌词列表 · {review.lines.filter(l=>l.confirmed).length}/{review.lines.length} 已确认</strong><label className="checkbox"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>仅待处理</label></div>
-        <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||(!l.confirmed?'待确认':'已确认')}</small></div></button>)}</div>
+        </details>
       </section>
       <section className="editor-panel line-inspector">
         <div className="field-row"><h2>第 {index+1} 句</h2><div><button disabled={!index} onClick={()=>select(index-1)}>上一句</button><button disabled={index===review.lines.length-1} onClick={()=>select(index+1)}>下一句</button></div></div>
@@ -142,6 +197,7 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
   const missing=review.lines.filter(l=>!l.confirmed).length,invalid=timeIssues(review,duration).filter(Boolean).length;
   return <><section className="page-heading"><div><p className="eyebrow">STEP 05 · EXPORT</p><h1>导出字幕视频</h1><p>确认注音样式与音轨，选择新的文件名保存成片。</p></div><button onClick={onBack}>← 返回校对</button></section>
     <section className="editor-panel"><fieldset disabled={busy}>
+      <KaraokeControl review={review} disabled={busy} onChange={onChange}/>
       <label className="label" htmlFor="export-style">注音样式</label><select id="export-style" value={review.mode} onChange={e=>onChange({...review,mode:e.target.value as Review['mode']})}><option value="ruby">汉字上方显示平假名</option><option value="parentheses">汉字后括号显示平假名</option></select>
       {review.lines[0]&&<div className="ruby-preview"><LyricRuby line={review.lines[0]} mode={review.mode}/></div>}
       <LeadInControl review={review} disabled={busy} onChange={onChange}/>

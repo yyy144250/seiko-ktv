@@ -28,27 +28,27 @@ export function MediaStep({video, ready, busy, desktop, onChoose, onInspect, onC
 }) {
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 01 · IMPORT</p>
-      <h1>从一支 MV 开始</h1><p>先选择视频，接下来的歌词、字幕和伴奏都围绕这份素材制作。</p></div></section>
+      <h1>导入音乐视频</h1><p>选择本地视频，制作带日语注音的 KTV 字幕。</p></div></section>
     <div className="workspace-grid">
       <section className="editor-panel media-panel">
-        <div className="media-symbol" aria-hidden="true">▷</div>
-        <h2>{video ? '当前项目视频' : '选择要制作字幕的 MV'}</h2>
-        <p className="media-name">{video?.name || '支持 MP4、MOV、M4V'}</p>
+        <div className="record-art" aria-hidden="true"><div className="disc"/><div className="sleeve"><b>せ</b><span>SEIKO / 01</span></div></div>
+        <h2>{video ? '当前项目视频' : '选择视频文件'}</h2>
+        <p className="media-name">{video?.name || 'MP4、MOV、M4V · 空白项目可多选，每支 MV 单独建项'}</p>
         {video?.metadata && <MediaFacts video={video}/>}
         {video && !video.metadata && <button disabled={busy || !desktop} onClick={onInspect}>检测当前素材</button>}
         <button className={video ? '' : 'primary'} disabled={!ready || !desktop || busy} onClick={onChoose}>
-          {video ? '更换 MV' : '选择本地 MV'}</button>
+          {video ? '更换 MV' : '＋ 选择本地 MV'}</button>
         <p className="help">视频保留在本机。使用在线音频识别时，会另行确认发送到哪个服务。</p>
         {video && <p className="help">更换视频会保留歌词草稿，请重新确认是否对应这首歌及其版本。</p>}
         {!desktop && <p className="help">请在桌面应用中选择本地视频。</p>}
-        <div className="step-actions"><button className="primary" disabled={!ready || !video || busy}
-          onClick={onContinue}>下一步：准备歌词 →</button></div>
+        {video && <div className="step-actions"><button className="primary" disabled={!ready || busy}
+          onClick={onContinue}>下一步：准备歌词 →</button></div>}
       </section>
-      <aside className="review-panel"><span className="mini-label">制作流程</span><h2>视频只需导入一次</h2>
+      <aside className="review-panel"><span className="mini-label">WORKFLOW</span><h2>接下来的步骤</h2>
         <ol className="journey-list">
-          <li><strong>准备歌词</strong><p>粘贴或导入已有歌词，也可以让模型协助，或从这支 MV 的音轨听写。</p></li>
+          <li><strong>准备歌词</strong><p>粘贴歌词、导入字幕，或从音轨听写。</p></li>
           <li><strong>生成字幕与伴奏</strong><p>把歌词对齐到演唱时间，生成平假名，并分离人声与伴奏。</p></li>
-          <li><strong>校对预览，再导出</strong><p>检查错字、读音和时间，选择注音样式，试听伴奏并生成视频。</p></li>
+          <li><strong>校对与导出</strong><p>检查错字、读音和时间，选择注音样式，试听伴奏并生成视频。</p></li>
         </ol>
       </aside>
     </div>

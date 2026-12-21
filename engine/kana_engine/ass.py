@@ -63,11 +63,14 @@ def timestamp(cs):
     return f"{hours}:{minutes:02}:{seconds:02}.{fraction:02}"
 
 
-def event(text, x, y, size, start=0, end=100, primary=None):
+def event(text, x, y, size, start=0, end=100, primary=None, fill_cs=None):
     override = f"\\an7\\pos({x:.3f},{y:.3f})\\fs{size:.3f}"
     if primary:
         rgba = color(primary)
         override += f"\\1c&H{rgba[4:]}&\\1a&H{rgba[2:4]}&"
+    if fill_cs is not None:
+        # The unsung secondary colour matches the static event before this run.
+        override += f"\\2c&H{rgba[4:]}&\\2a&H{rgba[2:4]}&\\1c&H50D9FF&\\kf{fill_cs}"
     return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{{{override}}}{escaped(text)}\n"
 
 

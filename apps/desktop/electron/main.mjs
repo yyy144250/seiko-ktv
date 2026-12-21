@@ -13,6 +13,8 @@ import { fileResponse } from './media-stream.mjs';
 import { parseSubtitles } from './subtitle-import.mjs';
 import {writeWorkspace,loadWorkspace,temporaryCache} from './workspace-files.mjs';
 
+import {attachVideos,changeProject,projectList} from './projects.mjs';
+
 protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true}}]);
 const mediaTokens = new Map();
 
@@ -27,7 +29,7 @@ app.setPath('userData', storage);
 const uiUrl = pathToFileURL(path.join(here, '../ui/index.html')).href;
 let window, state = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 let active = null, saving = Promise.resolve();
-const publicState = () => ({...state, reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
+const publicState = () => ({...state, songs:undefined, projects:projectList(state), reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
   profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation),
   exportRecord: state.exportRecord ? {generationId:state.exportRecord.generationId,revision:state.exportRecord.revision,name:path.basename(state.exportRecord.path)} : null});
 async function persist() {
@@ -111,6 +113,10 @@ window.webContents.on('will-prevent-unload', event => {
   if (answer === 1) event.preventDefault();
 });
 handle('workspace:load', publicState);
+handle('project:switch', input => task(async () => {
+  await transaction(()=>{ state=changeProject(state,input.action,input.id); });
+  mediaTokens.clear();
+}));
 handle('cache:info',()=>temporaryCache(storage));
 handle('cache:clear',()=>task(async()=>{
   const info=await temporaryCache(storage);
@@ -148,16 +154,24 @@ handle('subtitles:import', async () => {
 });
 handle('video:choose', async () => {
   if (active) throw new Error('请先完成或取消正在运行的任务');
-  const result = await dialog.showOpenDialog(window, {properties: ['openFile'], filters: [{name: '视频', extensions: ['mp4', 'mov', 'm4v']}]});
+  const empty=!state.video&&!state.title&&!state.text;
+  const result = await dialog.showOpenDialog(window, {
+    properties: empty ? ['openFile','multiSelections'] : ['openFile'],
+    filters: [{name:'视频', extensions:['mp4','mov','m4v']}]
+  });
   if (result.canceled) return null;
   return task(async signal => {
-    progress('正在检测视频和音轨…');
-    const metadata = JSON.parse(await runPython('inspect_media.py', [result.filePaths[0]], signal));
-    signal.throwIfAborted();
-    return transaction(() => {
-      state.video = {id: randomUUID(), name: path.basename(result.filePaths[0]), path: result.filePaths[0], metadata};
-      state.importedSubtitles=null;
-      return publicState().video;
+    const videos=[];
+    for(const file of result.filePaths){
+      progress('正在检测素材 '+(videos.length+1)+' / '+result.filePaths.length);
+      const metadata=JSON.parse(await runPython('inspect_media.py',[file],signal));
+      signal.throwIfAborted();
+      videos.push({id:randomUUID(),name:path.basename(file),path:file,metadata});
+    }
+    return transaction(()=>{
+      signal.throwIfAborted();
+      state=attachVideos(state,videos);
+      return publicState();
     });
   });
 });

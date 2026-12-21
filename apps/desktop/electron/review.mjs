@@ -55,7 +55,7 @@ export function validateReview(state, input) {
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,audio:input.audio,leadInMs:lead,lines};
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke===true,audio:input.audio,leadInMs:lead,lines};
 }
 export function reviewIssues(review,durationUs) {
   let previousEnd=0, previousAssEnd=0;
