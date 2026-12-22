@@ -11,6 +11,10 @@ export function countdownOn(review) {
   return review?.countdown !== false;
 }
 
+export function karaokeOn(review) {
+  return review?.karaoke !== false;
+}
+
 function lineGapUs(lines, index) {
   const start = lines[index]?.startUs;
   if (start == null) return 0;

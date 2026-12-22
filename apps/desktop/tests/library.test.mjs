@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,mkdir,readFile,symlink} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,projectName} from '../electron/library.mjs';
+import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong} from '../electron/library.mjs';
 
 const folder=()=>mkdtemp(path.join(os.tmpdir(),'seiko-library-'));
 test('migration preserves original, separates profiles, names empty songs and copies generated tracks',async()=>{
@@ -39,6 +39,22 @@ test('project rename leaves song title intact and recovers from a damaged autosa
   await writeFile(path.join(dir,'project.json'),'{');
   assert.equal((await readSong(root,id)).projectName,'first');
   assert.equal((await readSong(root,id)).projectName,'first');
+});
+test('songs can be grouped into artist folders without changing project ids',async()=>{
+  const {root}=await initialize(await folder());
+  await createFolder(root,'米津玄師');
+  const first=await createSong(root,blank(),'Lemon',undefined,false,'米津玄師');
+  const second=await createSong(root,blank(),'Peace Sign');
+  assert.equal((await listFolders(root))[0].name,'米津玄師');
+  assert.equal((await listFolders(root))[0].count,1);
+  assert.equal((await listSongs(root)).find(item=>item.id===first).folder,'米津玄師');
+  assert.equal((await listSongs(root)).find(item=>item.id===second).folder,null);
+  await moveSong(root,second,'米津玄師');
+  assert.equal((await readSong(root,second)).projectName,'Peace Sign');
+  assert.equal((await listFolders(root))[0].count,2);
+  await renameFolder(root,'米津玄師','米津');
+  assert.equal((await listSongs(root)).find(item=>item.id===first).folder,'米津');
+  assert.equal(await projectFolder(root,first),path.join(root,'米津',first));
 });
 test('reject blank names, unrelated directories, symlinks and traversal',async()=>{
   const base=await folder(),id=randomUUID();

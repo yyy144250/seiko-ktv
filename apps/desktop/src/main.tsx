@@ -35,6 +35,7 @@ function App({back}:{back:()=>void}) {
   const [choosingVideo, setChoosingVideo] = useState(false);
   const [generationOptions, setGenerationOptions] = useState<GenerationOptions>({align: true, audio: 'separate', model: 'mlx-community/whisper-large-v3-turbo'});
   const [progress, setProgress] = useState('');
+  const [progressRatio, setProgressRatio] = useState<number|null>(null);
   const [jobStarted, setJobStarted] = useState<number|null>(null);
   const [now, setNow] = useState(Date.now());
   const [candidate, setCandidate] = useState<Candidate | null>(null);
@@ -60,7 +61,11 @@ function App({back}:{back:()=>void}) {
       setTextModel(data.profiles.find(p => p.kind === 'text')?.id || '');
       setReady(true);
     }).catch(e => setError(e.message));
-    const offProgress = api.onProgress(setProgress);
+    const offProgress = api.onProgress(value => {
+      if (typeof value === 'string') { setProgress(value); setProgressRatio(null); return; }
+      setProgress(value.message || '');
+      setProgressRatio(typeof value.ratio === 'number' ? value.ratio : null);
+    });
     const offGeneration = api.onGeneration(generation => setWorkspace(current => ({...current, generation})));
     return () => { offProgress(); offGeneration(); };
   }, []);
@@ -123,7 +128,7 @@ function App({back}:{back:()=>void}) {
   }
   async function exportReview(allowUnreviewed:boolean) {
     if(!api||!review||reviewDirty||busy)return;
-    setBusy(true);setProgress('正在准备导出…');
+    setBusy(true);setProgress('正在准备导出…');setProgressRatio(null);
     await action(async()=>{
       const record=await unwrap(api.exportReview({generationId:review.generationId,revision:review.revision,allowUnreviewed}));
       if(record){setWorkspace(current=>({...current,exportRecord:record}));setNotice('视频已导出');}
@@ -139,20 +144,29 @@ function App({back}:{back:()=>void}) {
   async function chooseVideo() {
     if (!api) return;
     if(reviewDirty||dirty){setError('请先保存歌词和校对，再更换视频');return;}
-    setChoosingVideo(true);
-    await action(async () => {
-      const updated = await unwrap(api.chooseVideo());
-      if (!updated) return;
-      if(!title)setTitle(updated.title);
-      setWorkspace(updated);
-      setAllowUpload(false); setReplace(false);
-      setNotice(text.trim() ? 'MV 已导入，已有歌词已保留，请确认歌曲和版本一致' : 'MV 已导入，下一步准备歌词');
-    });
+    setError(''); setNotice('');
+    try {
+      const picked = await unwrap(api.pickVideos());
+      if (!picked?.length) return;
+      setChoosingVideo(true);
+      setProgress(picked.length>1 ? `已选择 ${picked.length} 个视频，开始检测…` : `已选择 ${picked[0]}，开始检测…`);
+      setProgressRatio(0);
+      await action(async () => {
+        const updated = await unwrap(api.chooseVideo());
+        if (!updated) return;
+        if(!title)setTitle(updated.title);
+        setWorkspace(updated);
+        setAllowUpload(false); setReplace(false);
+        setNotice(text.trim() ? 'MV 已导入，已有歌词已保留，请确认歌曲和版本一致' : 'MV 已导入，下一步准备歌词');
+      });
+    } catch (e) { fail(e); }
     setChoosingVideo(false);
   }
   async function inspectVideo() {
     if (!api) return;
     setChoosingVideo(true);
+    setProgress('开始检测素材…');
+    setProgressRatio(0);
     await action(async () => {
       const video = await unwrap(api.inspectVideo());
       setWorkspace(current => ({...current, video}));
@@ -164,7 +178,7 @@ function App({back}:{back:()=>void}) {
   async function startGeneration() {
     if (!api || !workspace.video || dirty || busy) return;
     if(reviewDirty){setError('校对页有未保存修改，请先保存校对再重新生成');return;}
-    setBusy(true); setProgress('正在确认生成素材…');
+    setBusy(true); setProgress('正在确认生成素材…'); setProgressRatio(null);
     await action(async () => {
       const generation = await unwrap(api.startGeneration({videoId: workspace.video!.id, revision: workspace.revision, text, options: generationOptions}));
       setWorkspace(current => ({...current, generation}));
@@ -274,10 +288,10 @@ function App({back}:{back:()=>void}) {
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
-      {choosingVideo && <JobProgress message={progress||'正在检测素材，请稍候…'} elapsedMs={elapsedMs} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
-      {busy && page !== 'processing' && page !== 'lyrics' && page !== 'export' && <JobProgress message={progress || '任务处理中…'} elapsedMs={elapsedMs} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
+      {choosingVideo && <JobProgress message={progress||'正在检测素材，请稍候…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
+      {busy && page !== 'processing' && page !== 'lyrics' && page !== 'export' && <JobProgress message={progress || '任务处理中…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onContinue={()=>setPage('lyrics')}/>
-      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
+      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
       : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <>

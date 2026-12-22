@@ -13,7 +13,7 @@ import { fileResponse } from './media-stream.mjs';
 import { parseSubtitles } from './subtitle-import.mjs';
 import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 
-import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,projectName} from './library.mjs';
+import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong,collectionPath,collectionOf} from './library.mjs';
 import {attachVideos,songTitle} from './projects.mjs';
 
 protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true,corsEnabled:true}}]);
@@ -69,9 +69,9 @@ function handle(channel, fn) {
     catch (error) { return {ok: false, error: error.message || '操作失败'}; }
   });
 }
-function progress(message) { if (window && !window.isDestroyed()) window.webContents.send('job:progress', message); }
-async function runPython(script, args, signal = active.controller.signal) {
-  return executePython(root, script, args, signal);
+function progress(message, ratio=null) { if (window && !window.isDestroyed()) window.webContents.send('job:progress', {message, ratio}); }
+async function runPython(script, args, signal = active.controller.signal, options) {
+  return executePython(root, script, args, signal, options);
 }
 async function task(fn) {
   if (active) throw new Error('请等待当前任务完成或取消');
@@ -135,7 +135,7 @@ handle('workspace:load', publicState);
 handle('library:list',async()=>{
   await saving;
   await checkLibrary(config.root);
-  return {root:config.root,items:await listSongs(config.root)};
+  return {root:config.root,items:await listSongs(config.root),folders:await listFolders(config.root)};
 });
 handle('library:action',input=>task(async()=>{
   await saving;
@@ -158,8 +158,31 @@ handle('library:action',input=>task(async()=>{
   const root=config.root;
   await checkLibrary(root);
   if(action==='reveal'){
-    const error=await shell.openPath(id?await projectFolder(root,id):root);
+    const error=await shell.openPath(id?await projectFolder(root,id):input.folder?await collectionPath(root,input.folder):root);
     if(error)throw new Error(error);
+    return;
+  }
+  if(action==='newFolder'){
+    await createFolder(root,name);
+    return;
+  }
+  if(action==='renameFolder'){
+    await renameFolder(root,input.folder,name);
+    return;
+  }
+  if(action==='trashFolder'){
+    const folder=await collectionPath(root,input.folder);
+    if(folder===root)throw new Error('不能删除项目库根目录');
+    const songs=(await listSongs(root)).filter(item=>item.folder===input.folder);
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到废纸篓'],defaultId:0,cancelId:0,
+      message:'将文件夹「'+input.folder+'」移到废纸篓？',
+      detail:songs.length?'其中的 '+songs.length+' 个项目也会一起移入废纸篓。文件夹外的原视频和成片不受影响。':'空文件夹会移入废纸篓。'});
+    if(answer.response===1)await shell.trashItem(folder);
+    return;
+  }
+  if(action==='move'){
+    await moveSong(root,id,input.folder??null);
+    if(state.projectId===id)storage=await projectFolder(root,id);
     return;
   }
   if(action==='trash'){
@@ -176,11 +199,12 @@ handle('library:action',input=>task(async()=>{
   }
   if(action==='copy'){
     const song=await readSong(root,id);
-    await createSong(root,{...song,exportRecord:null},name,await projectFolder(root,id));
+    const source=await projectFolder(root,id);
+    await createSong(root,{...song,exportRecord:null},name,source,false,collectionOf(root,source));
     return;
   }
   if(!['new','open'].includes(action))throw new Error('未知项目操作');
-  const key=action==='new'?await createSong(root,blank(),name):id;
+  const key=action==='new'?await createSong(root,blank(),name,undefined,false,input.folder??null):id;
   const song=await readSong(root,key);
   storage=await projectFolder(root,key);
   state={...song,profiles:config.profiles};
@@ -232,27 +256,41 @@ handle('subtitles:import', async () => {
   const parsed=parseSubtitles(await readFile(selected.filePaths[0],'utf8'),path.extname(selected.filePaths[0]).toLowerCase(),state.video.metadata.durationUs);
   return transaction(()=>{state.importedSubtitles={...parsed,videoId:state.video.id};state.text=parsed.text;state.source='paste';state.revision+=1;return publicState();});
 });
-handle('video:choose', async () => {
+let pendingVideos=null;
+handle('video:pick', async () => {
   if (active) throw new Error('请先完成或取消正在运行的任务');
   const empty=!state.video&&!state.title&&!state.text;
   const result = await dialog.showOpenDialog(window, {
     properties: empty ? ['openFile','multiSelections'] : ['openFile'],
     filters: [{name:'视频', extensions:['mp4','mov','m4v']}]
   });
-  if (result.canceled) return null;
+  if (result.canceled || !result.filePaths.length) { pendingVideos=null; return null; }
+  pendingVideos=result.filePaths;
+  return result.filePaths.map(file=>path.basename(file));
+});
+handle('video:choose', async () => {
+  const files=pendingVideos;
+  pendingVideos=null;
+  if (!files?.length) throw new Error('请先选择视频');
   return task(async signal => {
     const videos=[];
-    for(const file of result.filePaths){
-      progress('正在检测素材 '+(videos.length+1)+' / '+result.filePaths.length+'，需要逐帧读取时长，可能要十几秒…');
-      const metadata=JSON.parse(await runPython('inspect_media.py',[file],signal));
+    for(const file of files){
+      const index=videos.length;
+      progress('正在检测 '+path.basename(file)+'（'+(index+1)+' / '+files.length+'）', index/files.length);
+      const metadata=JSON.parse(await runPython('inspect_media.py',[file],signal,{onProgress:update=>{
+        const ratio=typeof update.ratio==='number'?update.ratio:0;
+        progress((update.message||'正在检测素材')+' · '+path.basename(file)+'（'+(index+1)+' / '+files.length+'）', (index+ratio)/files.length);
+      }}));
       signal.throwIfAborted();
       videos.push({id:randomUUID(),name:path.basename(file),path:file,metadata});
     }
+    progress('正在保存导入结果…', 1);
     return transaction(async()=>{
       signal.throwIfAborted();
       const {songs,...current}=attachVideos(state,videos);
+      const folder=collectionOf(config.root,storage);
       for(const song of songs){
-        const id=await createSong(config.root,song,songTitle(song.video.name).slice(0,100));
+        const id=await createSong(config.root,song,songTitle(song.video.name).slice(0,100),undefined,false,folder);
         await thumbnail(await projectFolder(config.root,id),song.video);
       }
       state=current;
@@ -265,8 +303,10 @@ handle('video:choose', async () => {
 handle('video:inspect', () => task(async signal => {
   if (!state.video) throw new Error('请先导入 MV');
   const video = {...state.video};
-  progress('正在逐帧读取视频时长和音轨，可能需要十几秒…');
-  const metadata = JSON.parse(await runPython('inspect_media.py', [video.path], signal));
+  progress('正在检测 '+video.name, 0);
+  const metadata = JSON.parse(await runPython('inspect_media.py', [video.path], signal, {onProgress:update=>{
+    progress((update.message||'正在检测素材')+' · '+video.name, typeof update.ratio==='number'?update.ratio:null);
+  }}));
   signal.throwIfAborted();
   return transaction(() => {
     state.video = {...video, id: video.metadata?.sha256 && video.metadata.sha256 !== metadata.sha256 ? randomUUID() : video.id, metadata};

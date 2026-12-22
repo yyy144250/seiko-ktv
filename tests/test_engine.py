@@ -146,6 +146,20 @@ def test_failed_export_cannot_clobber_sidecars(project,tmp_path):
     assert not (tmp_path/"final.mp4").exists()
 
 
+def test_inspect_reports_progress(tmp_path):
+    import subprocess
+    from kana_engine.media import inspect_video
+    from kana_engine.runtime import executable
+    video=tmp_path/"clip.mp4"
+    subprocess.run([executable("ffmpeg"),"-v","error","-f","lavfi","-i","color=c=black:s=320x240:d=1","-f","lavfi","-i","sine=f=440:d=1","-shortest","-pix_fmt","yuv420p",str(video)],check=True)
+    seen=[]
+    timeline,_=inspect_video(video, lambda ratio, message: seen.append((ratio, message)))
+    assert timeline["durationUs"]>0
+    assert seen[0][1]=="正在读取视频信息"
+    assert seen[-1]==(1, "视频时长读取完成")
+    assert seen==sorted(seen, key=lambda item: item[0])
+
+
 def test_failed_asset_hash(project,tmp_path):
     file=tmp_path/"input";file.write_bytes(b"changed")
     asset=copy.deepcopy(project["assets"][0]);asset.update(location={"kind":"external","path":str(file)},byteSize=7)

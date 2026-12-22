@@ -42,6 +42,18 @@ test('pair layout and countdown save without changing lyric times',()=>{
   assert.deepEqual(saved.lines,state.review.lines);
   assert.throws(()=>validateReview(state,{...state.review,layout:'stacked'}));
 });
+test('karaoke fill is on by default and can be turned off without changing lyric times',()=>{
+  const state=fixture();state.review=openReview(state,'generation');
+  assert.equal(state.review.karaoke,true);
+  const saved=validateReview(state,{...state.review,karaoke:false});
+  assert.equal(saved.karaoke,false);
+  assert.deepEqual(saved.lines,state.review.lines);
+  state.review=saved;
+  assert.equal(openReview(state,'generation').karaoke,false);
+  const legacy=fixture();legacy.review=openReview(legacy,'generation');delete legacy.review.karaoke;
+  const migrated=openReview(legacy,'generation');
+  assert.equal(migrated.karaoke,true);assert.equal(migrated.revision,1);
+});
 test('stale results and revision conflicts cannot mutate or export current work',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.throws(()=>validateReview(state,{...state.review,revision:4}));

@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {GeneratedLine,Review,ReviewLine,ReviewMedia} from './types';
 import {displayRanges,leadInMs} from '../shared/timing.mjs';
-import {countdownEligible,countdownOn,countdownState,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownEligible,countdownOn,countdownState,karaokeOn,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {WaveformTimeline} from './WaveformTimeline';
 
@@ -9,7 +9,7 @@ function styleSummary(review:Review) {
   return [
     stageLayout(review)==='pair'?'左右双句':'单句居中',
     review.mode==='ruby'?'汉字上方平假名':'括号平假名',
-    review.karaoke?'渐进变色':'不变色',
+    karaokeOn(review)?'渐进变色':'不变色',
     countdownOn(review)?'倒计时圆点':'无倒计时',
     leadInMs(review.leadInMs)===0?'不提前':`提前 ${(leadInMs(review.leadInMs)/1000).toFixed(1)} 秒`,
   ].join(' · ');
@@ -58,7 +58,7 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
       </div></div>
     </div>
     <div className="stage-toggles">
-      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.karaoke} onChange={e=>onChange({...review,karaoke:e.target.checked})}/>渐进变色</label>
+      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={karaokeOn(review)} onChange={e=>onChange({...review,karaoke:e.target.checked})}/>渐进变色</label>
       <label className="checkbox"><input type="checkbox" disabled={disabled} checked={countdownOn(review)} onChange={e=>onChange({...review,countdown:e.target.checked})}/>倒计时圆点</label>
     </div>
     <div className="stage-grid">
@@ -93,9 +93,9 @@ function StagePreview({review,lines,ranges,position}:{review:Review;lines:Review
   return <div className={'subtitle-overlay'+(paired?' pair':'')}>
     {dots&&<div className="countdown-row" aria-hidden="true"><div className={'countdown-dots '+dots.side}>{Array.from({length:dots.remaining},(_,i)=><i key={i}/>)}</div></div>}
     {paired?<>
-      <div className="pair-left">{left&&<LineView line={left} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}</div>
-      <div className="pair-right">{right&&<LineView line={right} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}</div>
-    </>:single&&<LineView line={single} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}
+      <div className="pair-left">{left&&<LineView line={left} mode={review.mode} karaoke={karaokeOn(review)} position={position}/>}</div>
+      <div className="pair-right">{right&&<LineView line={right} mode={review.mode} karaoke={karaokeOn(review)} position={position}/>}</div>
+    </>:single&&<LineView line={single} mode={review.mode} karaoke={karaokeOn(review)} position={position}/>}
   </div>;
 }
 function seconds(us:number|null) {return us===null?'未设置':`${(us/1e6).toFixed(2)} 秒`;}

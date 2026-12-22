@@ -15,10 +15,11 @@ export function openReview(state, id) {
   if (existing) {
     const layout = existing.layout === 'single' || existing.layout === 'pair' ? existing.layout : 'pair';
     const countdown = typeof existing.countdown === 'boolean' ? existing.countdown : true;
-    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown;
-    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, revision:existing.revision+(migrated?1:0)};
+    const karaoke = typeof existing.karaoke === 'boolean' ? existing.karaoke : true;
+    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke;
+    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, karaoke, revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, leadInMs:leadInMs(), audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
+  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(), audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
       readings:(l.readings || []).map(r=>({start:r.start, end:r.end, reading:r.reading})),
       startUs:Number.isSafeInteger(l.timing?.startUs) ? l.timing.startUs : null,
@@ -64,7 +65,7 @@ export function validateReview(state, input) {
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke===true,layout,countdown,audio:input.audio,leadInMs:lead,lines};
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,lines};
 }
 export function reviewIssues(review,durationUs) {
   let previousEnd=0, previousAssEnd=0;

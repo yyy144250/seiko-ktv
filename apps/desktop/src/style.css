@@ -163,6 +163,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .job-progress button{margin-left:auto;white-space:nowrap}
 .job-progress-bar{height:6px;border-radius:99px;background:#ffe4ef;overflow:hidden}
 .job-progress-bar span{display:block;width:36%;height:100%;border-radius:99px;background:linear-gradient(90deg,#ff8fb3,#ff6f9c);animation:job-slide 1.4s ease-in-out infinite}
+.job-progress-bar.known span{animation:none;transition:width .2s ease}
 @keyframes job-slide{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
 .job-state{background:#ffe4ef;padding:15px;border-radius:16px;margin:10px 0 20px;font-size:12px}
 .job-state p{margin:8px 0;color:#a04d6c}

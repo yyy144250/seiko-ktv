@@ -10,11 +10,19 @@ from .errors import EngineError
 from .runtime import resource_root
 
 
-def digest(path):
+def digest(path, on_progress=None):
+    path = Path(path)
+    size = path.stat().st_size
+    done = 0
     h = hashlib.sha256()
-    with Path(path).open("rb") as stream:
+    with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
+            done += len(chunk)
+            if on_progress:
+                on_progress(1 if size <= 0 else min(1, done / size))
+    if on_progress and size <= 0:
+        on_progress(1)
     return h.hexdigest()
 
 

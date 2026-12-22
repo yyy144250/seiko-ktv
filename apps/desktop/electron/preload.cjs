@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('kana', {
   testProfile: value => ipcRenderer.invoke('profile:test',value),
   cacheInfo: () => ipcRenderer.invoke('cache:info'),
   clearCache: () => ipcRenderer.invoke('cache:clear'),
+  pickVideos: () => ipcRenderer.invoke('video:pick'),
   chooseVideo: () => ipcRenderer.invoke('video:choose'),
   inspectVideo: () => ipcRenderer.invoke('video:inspect'),
   startGeneration: value => ipcRenderer.invoke('generation:start', value),

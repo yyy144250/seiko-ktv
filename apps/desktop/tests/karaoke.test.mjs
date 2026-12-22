@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {countdownState,visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownState,karaokeOn,visibleIndexes} from '../shared/karaoke.mjs';
 
 const lines=[
   {startUs:4_000_000,endUs:6_000_000},
@@ -37,4 +37,11 @@ test('countdown shows lyrics early and only before the first line or a new secti
   const sectionRanges=section.map(line=>({...line}));
   assert.deepEqual(countdownState(section,9_000_000,true),{index:1,remaining:3,side:'left'});
   assert.deepEqual(visibleIndexes(section,sectionRanges,9_000_000,'pair',true),[1,2]);
+});
+
+test('karaoke fill stays on unless it is explicitly turned off',()=>{
+  assert.equal(karaokeOn(),true);
+  assert.equal(karaokeOn({}),true);
+  assert.equal(karaokeOn({karaoke:true}),true);
+  assert.equal(karaokeOn({karaoke:false}),false);
 });

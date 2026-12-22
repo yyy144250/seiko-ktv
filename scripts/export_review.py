@@ -85,7 +85,7 @@ def main():
     snapshot = json.loads(args.snapshot.read_text())
     project = build_project(snapshot, args.snapshot.parent)
     review = snapshot['review']
-    starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') else None
+    starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') is not False else None
     project_path=args.snapshot.parent/'project.json'
     project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2))
     build_layout(project_path, vocal_starts=starts)  # Fail layout before starting the video encoder.

@@ -16,8 +16,8 @@ export type Workspace = {projectId?:string;projectName?:string;version: number; 
 type Result<T> = {ok: true; value: T} | {ok: false; error: string};
 export type ProfileInput = {id?: string; name: string; baseUrl: string; model: string; kind: 'text' | 'audio'; apiKey: string; clearKey?: boolean};
 export interface KanaAPI {
-  library():Promise<Result<{root:string;items:SongCard[]}>>;
-  project(value:{action:LibraryAction;id?:string;name?:string}):Promise<Result<void>>;
+  library():Promise<Result<{root:string;items:SongCard[];folders:SongFolder[]}>>;
+  project(value:{action:LibraryAction;id?:string;name?:string;folder?:string|null}):Promise<Result<void>>;
   load(): Promise<Result<Workspace>>;
   saveDraft(value: {revision: number; text: string; title: string; source: string}): Promise<Result<Workspace>>;
   importText(): Promise<Result<string | null>>;
@@ -29,6 +29,7 @@ export interface KanaAPI {
   testProfile(value:{id:string}):Promise<Result<{message:string}>>;
   cacheInfo():Promise<Result<{bytes:number}>>;
   clearCache():Promise<Result<{bytes:number;cleared:boolean}>>;
+  pickVideos(): Promise<Result<string[]|null>>;
   chooseVideo(): Promise<Result<Workspace|null>>;
   inspectVideo(): Promise<Result<Workspace['video']>>;
   startGeneration(value: {videoId: string; revision: number; text: string; options: GenerationOptions}): Promise<Result<Generation>>;
@@ -45,7 +46,7 @@ export interface KanaAPI {
   transcribe(value: {videoId: string; profileId: string; localModel: string; text: string; allowAudioUpload: boolean}): Promise<Result<Candidate>>;
   cancel(): Promise<Result<boolean>>;
   exportText(value: {text: string}): Promise<Result<boolean>>;
-  onProgress(handler: (text: string) => void): () => void;
+  onProgress(handler: (value: string | {message?: string; ratio?: number | null}) => void): () => void;
 }
 declare global { interface Window {kana?: KanaAPI} }
 export async function unwrap<T>(promise: Promise<Result<T>>) {
@@ -54,5 +55,6 @@ export async function unwrap<T>(promise: Promise<Result<T>>) {
   return result.value;
 }
 
-export type LibraryAction='new'|'open'|'rename'|'copy'|'trash'|'choose'|'default'|'reveal';
-export type SongCard={id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean};
+export type LibraryAction='new'|'open'|'rename'|'copy'|'trash'|'choose'|'default'|'reveal'|'newFolder'|'renameFolder'|'trashFolder'|'move';
+export type SongFolder={name:string;count:number;edited:number};
+export type SongCard={id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean;folder?:string|null};

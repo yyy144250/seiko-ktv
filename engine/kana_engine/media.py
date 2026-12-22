@@ -1,5 +1,7 @@
+import csv
 import json
 import os
+import subprocess
 import tempfile
 from fractions import Fraction
 from pathlib import Path
@@ -14,7 +16,46 @@ def probe(path):
     return json.loads(run([executable("ffprobe"), "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]))
 
 
-def inspect_video(path):
+def _frame_value(value):
+    return None if value in (None, "", "N/A") else value
+
+
+def inspect_frames(path, stream_index, duration_hint=None, on_progress=None):
+    args = [executable("ffprobe"), "-v", "error", "-select_streams", str(stream_index), "-show_frames",
+            "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time", "-of", "csv=p=0", str(path)]
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        raise EngineError("MEDIA_FAILED", "Unable to start ffprobe") from exc
+    frames = []
+    try:
+        assert proc.stdout is not None
+        for row in csv.reader(proc.stdout):
+            if not row:
+                continue
+            timestamp = _frame_value(row[0] if row else None)
+            if timestamp is None:
+                continue
+            frames.append({
+                "best_effort_timestamp_time": timestamp,
+                "duration_time": _frame_value(row[1] if len(row) > 1 else None),
+                "pkt_duration_time": _frame_value(row[2] if len(row) > 2 else None),
+            })
+            if on_progress and duration_hint:
+                on_progress(min(0.99, max(0, float(timestamp) / duration_hint)))
+        stderr = proc.stderr.read() if proc.stderr else ""
+        code = proc.wait(timeout=300)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        raise EngineError("PROCESS_TIMEOUT", "Media process timed out") from exc
+    if code:
+        raise EngineError("MEDIA_FAILED", stderr[-4000:])
+    return frames
+
+
+def inspect_video(path, on_progress=None):
+    if on_progress:
+        on_progress(0.02, "正在读取视频信息")
     info = probe(path)
     videos = [s for s in info["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
     if len(videos) != 1:
@@ -22,12 +63,19 @@ def inspect_video(path):
     video = videos[0]
     if video.get("color_transfer") in ("smpte2084", "arib-std-b67"):
         raise EngineError("MEDIA_UNSUPPORTED", "HDR tone mapping has not been validated")
-    frames = json.loads(run([executable("ffprobe"), "-v", "error", "-select_streams", str(video["index"]), "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time", "-of", "json", str(path)]))["frames"]
+    duration_hint = None
+    try:
+        duration_hint = float(info.get("format", {}).get("duration") or 0) or None
+    except (TypeError, ValueError):
+        duration_hint = None
+    if on_progress:
+        on_progress(0.08, "正在逐帧读取时长")
+    frames = inspect_frames(path, video["index"], duration_hint, None if not on_progress else lambda ratio: on_progress(0.08 + 0.92 * ratio, "正在逐帧读取时长"))
     if not frames: raise EngineError("MEDIA_UNSUPPORTED", "No decoded video frames")
     origin = Fraction(frames[0]["best_effort_timestamp_time"])
     last = frames[-1]
     # FFprobe 4.x names the decoded frame duration pkt_duration_time.
-    frame_duration = last.get("duration_time", last.get("pkt_duration_time"))
+    frame_duration = last.get("duration_time") or last.get("pkt_duration_time")
     if not frame_duration or frame_duration == "N/A":
         raise EngineError("MEDIA_UNSUPPORTED", "Missing final frame duration")
     duration = Fraction(last["best_effort_timestamp_time"]) + Fraction(frame_duration) - origin
@@ -39,6 +87,8 @@ def inspect_video(path):
     if rotation or Fraction(video.get("sample_aspect_ratio", "1:1").replace(":", "/")) != 1:
         raise EngineError("MEDIA_UNSUPPORTED", "Rotation/non-square pixels await a dedicated fixture")
     tb = Fraction(video["time_base"]); fps = Fraction(video["avg_frame_rate"])
+    if on_progress:
+        on_progress(1, "视频时长读取完成")
     return {"videoAssetId": "video", "videoStreamIndex": video["index"], "audioStreamIndex": audio[0]["index"] if audio else None,
         "durationUs": round(duration*1000000), "originPtsUs": round(origin*1000000),
         "videoTimeBase": {"numerator": tb.numerator, "denominator": tb.denominator},
