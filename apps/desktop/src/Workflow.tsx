@@ -1,12 +1,25 @@
+/**
+ * 制作流程的展示组件：步骤导航、导入 MV、生成字幕与伴奏、任务进度。
+ *
+ * 这些组件本身不调用 `window.kana`。真正的 IPC 由父组件 `App` 完成，再通过
+ * props / 回调传入。`ProcessingStep` 会读 `window.kana?.fileManager` 显示
+ * 本机文件管理器名称。
+ *
+ * React：`ProcessingStep` 用 `useState` 保存歌词 SHA-256，用 `useEffect` 在
+ * 正文变化时重新计算 digest，以判断生成结果是否过期。
+ */
 import type { Workspace, Generation, GenerationOptions, GeneratedLine } from './types';
 import { useEffect, useState } from 'react';
 import {ASR_MODELS} from '../shared/models.mjs';
 
+/** 制作步骤 id。设置页不在此联合类型中，由导航单独处理。 */
 export type WorkflowPage = 'media' | 'lyrics' | 'processing' | 'review' | 'export';
+/** 步骤中文标题，供侧栏和面包屑使用。 */
 export const workflowLabels: Record<WorkflowPage, string> = {
   media: '导入 MV', lyrics: '准备歌词', processing: '生成字幕与伴奏', review:'校对预览', export:'导出视频',
 };
 
+/** 任务进度条。`ratio` 未知时显示滑动动画和已用时。 */
 export function JobProgress({message, elapsedMs, ratio, onCancel}: {message: string; elapsedMs: number; ratio?: number | null; onCancel?: () => void}) {
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -23,6 +36,10 @@ export function JobProgress({message, elapsedMs, ratio, onCancel}: {message: str
   </div>;
 }
 
+/**
+ * 侧栏步骤导航。未导入视频时后续步骤禁用；没有可校对行或任务仍在跑时，
+ * 校对/导出禁用。
+ */
 export function WorkflowNav({page, hasVideo, canReview, onNavigate}: {
   page: WorkflowPage | 'settings'; hasVideo: boolean; canReview:boolean; onNavigate: (page: WorkflowPage | 'settings') => void;
 }) {
@@ -39,6 +56,7 @@ export function WorkflowNav({page, hasVideo, canReview, onNavigate}: {
   </>;
 }
 
+/** 第一步：选择或更换本地 MV。`desktop` 为 false 时禁用选文件。 */
 export function MediaStep({video, ready, busy, desktop, onChoose, onInspect, onContinue}: {
   video: Workspace['video']; ready: boolean; busy: boolean; desktop: boolean;
   onChoose: () => void; onInspect: () => void; onContinue: () => void;
@@ -72,15 +90,18 @@ export function MediaStep({video, ready, busy, desktop, onChoose, onInspect, onC
   </>;
 }
 
+/** 展示时长、分辨率、编码、声道和文件大小。没有 metadata 时不渲染。 */
 export function MediaFacts({video}: {video: Workspace['video']}) {
   const m = video?.metadata;
   if (!m) return null;
   return <div className="media-facts"><span>{formatTime(m.durationUs)}</span><span>{m.width} × {m.height}</span><span>{m.videoCodec}</span><span>{m.audioCodec ? `${m.audioCodec} · ${m.channels} 声道` : '没有音轨'}</span><span>{(m.byteSize / 1024 / 1024).toFixed(1)} MB</span></div>;
 }
+/** 微秒格式化为 `m:ss.ss`。 */
 function formatTime(us: number) {
   const seconds = us / 1e6;
   return `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 }
+/** 用 HTML `<ruby>` 渲染生成结果中的平假名。`start`/`end` 是码点下标。 */
 function RubyLine({line}: {line: GeneratedLine}) {
   const chars = Array.from(line.surface);
   let cursor = 0;
@@ -93,7 +114,12 @@ function RubyLine({line}: {line: GeneratedLine}) {
   parts.push(chars.slice(cursor).join(''));
   return <span lang="ja">{parts}</span>;
 }
+/** 生成阶段状态到中文标签。未知状态原样显示。 */
 const phaseStatus: Record<string, string> = {pending:'等待', running:'处理中', succeeded:'已生成', skipped:'已跳过', failed:'失败', partial:'部分完成', 'needs-review':'待校对', cancelled:'已取消', interrupted:'已中断'};
+/**
+ * 第三步：确认素材、选择生成选项、查看阶段状态和逐行结果。
+ * `stale` 为真表示当前视频或歌词 digest 与这份生成结果不一致。
+ */
 export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, options, onOptions, generation, progress, elapsedMs, ratio, onStart, onCancel, onReveal, onSave, onInspect, onLyrics, onMedia, onReview}: {
   video: Workspace['video']; text: string; lineCount: number; dirty: boolean; busy: boolean; desktop: boolean;
   options: GenerationOptions; onOptions: (value: GenerationOptions) => void; generation?: Generation | null;
@@ -102,6 +128,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
   onLyrics: () => void; onMedia: () => void; onReview:()=>void;
 }) {
   const [digest, setDigest] = useState('');
+  // 正文变化时重新计算 SHA-256。`current` 防止过期的异步结果覆盖新 digest。
   useEffect(() => {
     let current = true;
     const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').normalize('NFC');

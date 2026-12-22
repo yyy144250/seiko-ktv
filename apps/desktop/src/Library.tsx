@@ -1,10 +1,21 @@
+/**
+ * 项目库页面：列出、搜索、新建、复制、移动、删除歌曲项目和文件夹。
+ *
+ * 通过 `window.kana.library()` / `window.kana.project()` 与 Electron 主进程通信。
+ * 浏览器预览时 `window.kana` 不存在，操作会被 `run` 直接跳过。
+ *
+ * React：`useState` 保存列表、搜索词、当前文件夹和弹窗表单；`useEffect` 在挂载时
+ * 拉取一次项目库。打开或新建成功后调用 `enter()` 进入工作室。
+ */
 import {useEffect,useState} from 'react';
 import {unwrap,type SongCard,type SongFolder,type LibraryAction} from './types';
 import {Brand} from './Brand';
 import './library.css';
 
+/** 需要弹出名称/移动对话框的操作及其标题。 */
 const labels={new:'新建项目',copy:'创建副本',rename:'重命名',newFolder:'新建文件夹',renameFolder:'重命名文件夹',move:'移动到文件夹'};
 type FormAction=keyof typeof labels;
+/** 项目库主组件。`enter` 由外层 `Studio` 传入，用于切到编辑工作室。 */
 export function Library({enter}:{enter:()=>void}){
   const api=window.kana;
   const [root,setRoot]=useState(''),[items,setItems]=useState<SongCard[]>([]),[folders,setFolders]=useState<SongFolder[]>([]);
@@ -12,6 +23,10 @@ export function Library({enter}:{enter:()=>void}){
   const [form,setForm]=useState<{action:FormAction;id?:string;folder?:string|null}|null>(null);
   const [moveTo,setMoveTo]=useState<string|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  /**
+   * 执行项目库操作并刷新列表。`open`/`new` 成功后进入工作室；`reveal` 只打开文件夹。
+   * 重命名文件夹后同步当前浏览路径；删除当前文件夹则回到全部项目。
+   */
   async function run(action?:LibraryAction,id?:string,nextFolder?:string|null){
     if(!api||busy)return;
     setBusy(true);setError('');
@@ -29,7 +44,9 @@ export function Library({enter}:{enter:()=>void}){
     }catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
   }
+  // 挂载时加载项目库。空依赖表示只跑一次，类似 Go 里启动时读一次目录。
   useEffect(()=>{void run();},[]);
+  /** 打开名称或移动对话框，并预填当前项目/文件夹名。复制时追加「· 副本」。 */
   function edit(action:FormAction,item?:SongCard,folderName?:string|null){
     setError('');
     setForm({action,id:item?.id,folder:folderName===undefined?folder:folderName});
@@ -37,6 +54,7 @@ export function Library({enter}:{enter:()=>void}){
     setName(item?(action==='copy'?item.name.slice(0,95)+' · 副本':item.name):folderName||'');
   }
   const searching=!!query.trim();
+  // 搜索时跨文件夹匹配名称/视频/文件夹；否则只显示当前文件夹内的项目。
   const shown=items.filter(item=>{
     const hay=(item.name+' '+(item.video??'')+' '+(item.folder??'')).toLowerCase();
     if(searching)return hay.includes(query.trim().toLowerCase());

@@ -1,4 +1,11 @@
+/**
+ * 字幕显示时间计算。声学时间（演唱 startUs/endUs）保持不变，只把画面上的
+ * 出现时间往前挪。渲染进程预览和导出共用；不调用 `window.kana`，不含 React。
+ */
+
+/** 默认字幕提前量：300 毫秒。 */
 export const DEFAULT_LEAD_IN_MS = 300;
+/** 校验并返回提前量。`undefined` 回落到默认值；非法值抛错。 */
 export function leadInMs(value) {
   if (value === undefined) return DEFAULT_LEAD_IN_MS;
   if (!Number.isInteger(value) || value < 0 || value > 1500) throw new Error('字幕提前量须为 0–1500 毫秒的整数');
@@ -7,6 +14,10 @@ export function leadInMs(value) {
 
 // Acoustic times remain immutable. Only the derived display start moves.
 // Keep previous ends intact and avoid collisions at ASS centisecond precision.
+/**
+ * 由演唱时间推导画面显示区间。`startUs` 可能被提前，但不会早于上一句结束，
+ * 也不会在 ASS 百分之一秒精度上与上一句重叠。`limited` 表示提前量被缩短。
+ */
 export function displayRanges(lines, setting) {
   const lead = leadInMs(setting) * 1000;
   let previousEnd = 0, previousAssEnd = 0;

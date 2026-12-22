@@ -1,3 +1,6 @@
+# 覆盖：版本号同步、worker 构建清单校验、macOS 应用图标替换、发布草稿匹配，以及双平台产物合并与原生工具校验。
+# pytest 会自动收集以 test_ 开头的函数。运行：在仓库根目录执行 .venv/bin/python -m pytest -q
+
 import json
 from pathlib import Path
 import sys
@@ -7,7 +10,9 @@ import pytest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from version import synchronize, release_version
 from build_metadata import worker_source_digest, verify_worker, sha256
-from publish_release import select_draft
+from publish_release import select_draft, verify_release_directory
+from assemble_release import assemble, expected_assets
+from prepare_native import download, pe_imports
 from package_desktop import install_app_icon
 
 
@@ -25,6 +30,7 @@ def fixture(tmp_path):
     return tmp_path
 
 
+# 同步版本只改本仓库自己的版本字段，依赖版本不动；非法 VERSION 文本必须拒绝。
 def test_version_sync_preserves_dependency_versions_and_detects_drift(tmp_path):
     root=fixture(tmp_path)
     with pytest.raises(ValueError,match='Version drift'):synchronize(root,check=True)
@@ -37,6 +43,7 @@ def test_version_sync_preserves_dependency_versions_and_detects_drift(tmp_path):
     with pytest.raises(ValueError):release_version(root)
 
 
+# worker 清单必须对应当前源码摘要；源码过期或可执行文件被改过都要拒绝。
 def test_worker_manifest_rejects_stale_sources_and_modified_executable(tmp_path):
     root=fixture(tmp_path);synchronize(root)
     worker=root/'dist/seiko-worker';worker.mkdir(parents=True)
@@ -51,6 +58,7 @@ def test_worker_manifest_rejects_stale_sources_and_modified_executable(tmp_path)
     with pytest.raises(ValueError,match='executable changed'):verify_worker(worker,root)
 
 
+# 打包 macOS 应用时，要用项目自己的图标替换 Electron 默认图标。
 def test_macos_app_icon_replaces_electron_default(tmp_path):
     icon=Path(__file__).resolve().parents[1]/'resources/macos/seiko.icns'
     png=Path(__file__).resolve().parents[1]/'resources/macos/seiko.png'
@@ -64,6 +72,7 @@ def test_macos_app_icon_replaces_electron_default(tmp_path):
     assert not (resources/'electron.icns').exists()
 
 
+# 发布时只选标签完全匹配的那一条草稿；没有匹配或匹配到多条都要失败。
 def test_release_lookup_selects_only_the_exact_draft_tag():
     releases=[{'id':1,'tag_name':'v0.1.0','draft':False},
               {'id':2,'tag_name':'v0.2.0','draft':True},
@@ -71,3 +80,50 @@ def test_release_lookup_selects_only_the_exact_draft_tag():
     assert select_draft(releases,'v0.1.0')['id']==3
     with pytest.raises(ValueError):select_draft(releases,'v0.3.0')
     with pytest.raises(ValueError):select_draft(releases+[releases[-1]],'v0.1.0')
+
+
+def write_platform_release(directory, version, commit, platform, assets):
+    directory.mkdir(parents=True)
+    records=[]
+    for name, payload in assets.items():
+        file=directory/name
+        file.write_bytes(payload)
+        records.append({'name':name,'bytes':file.stat().st_size,'sha256':sha256(file)})
+    manifest={'version':version,'tag':'v'+version,'sourceCommit':commit,'platform':platform,'assets':records}
+    (directory/'release.json').write_text(json.dumps(manifest))
+    return directory
+
+
+# 双平台产物必须合成同一份清单；缺文件或 commit 不一致时不能发布。
+def test_assemble_release_requires_matching_macos_and_windows_assets(tmp_path):
+    version='0.4.0';commit='abc123'
+    macos=write_platform_release(tmp_path/'macos', version, commit, 'darwin', {
+        f'seiko-{version}-macos-arm64.zip': b'mac-zip',
+        f'seiko-{version}-macos-arm64.dmg': b'mac-dmg',
+    })
+    windows=write_platform_release(tmp_path/'windows', version, commit, 'win32', {
+        f'seiko-{version}-windows-x64.zip': b'win-zip',
+    })
+    output=assemble(macos, windows, tmp_path/'combined', version=version, commit=commit)
+    files=verify_release_directory(output, version, commit)
+    assert {file.name for file in files}==expected_assets(version)|{'release.json','SHA256SUMS.txt'}
+    (windows/'release.json').write_text(json.dumps({
+        'version':version,'tag':'v'+version,'sourceCommit':'other','platform':'win32',
+        'assets':json.loads((windows/'release.json').read_text())['assets'],
+    }))
+    with pytest.raises(ValueError, match='does not match'):
+        assemble(macos, windows, tmp_path/'mismatch', version=version, commit=commit)
+
+
+# 原生工具下载必须核对 SHA-256，避免把被替换的压缩包打进安装包。
+def test_prepare_native_download_rejects_checksum_mismatch(tmp_path):
+    source=tmp_path/'blob.bin';source.write_bytes(b'abc')
+    with pytest.raises(ValueError, match='Checksum mismatch'):
+        download(source.as_uri(), tmp_path/'out.bin', '0'*64)
+
+
+# PE 导入表解析失败时要明确报错，避免 Windows 打包时漏拷依赖 DLL。
+def test_pe_imports_reject_non_pe_files(tmp_path):
+    path=tmp_path/'not-a-dll.bin';path.write_bytes(b'not pe')
+    with pytest.raises(ValueError, match='Not a PE file'):
+        pe_imports(path)

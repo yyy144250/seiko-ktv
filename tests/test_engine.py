@@ -1,3 +1,6 @@
+# 覆盖：引擎侧项目校验、ASS 排版、导出安全、视频探测进度，以及卡拉 OK 填色默认关闭。
+# pytest 会自动收集以 test_ 开头的函数。@pytest.fixture 给测试准备共享数据。运行：在仓库根目录执行 .venv/bin/python -m pytest -q
+
 import copy
 import json
 from pathlib import Path
@@ -17,11 +20,13 @@ def project():
     return json.loads((resource_root()/"docs/contracts/examples/project.json").read_text())
 
 
+# 同一行里的注音区间不能互相重叠。
 def test_invalid_reading_overlap(project):
     project["lines"][0]["readings"][1]["start"] = 1
     with pytest.raises(EngineError, match="Overlapping"): validate(project)
 
 
+# 注音边界按 Unicode 码点计算，但不能切开组合字形（例如 emoji 序列）。
 def test_codepoint_and_grapheme_boundary(project):
     line = project["lines"][0]
     line["surface"] = "𠮷野👩‍💻"
@@ -31,6 +36,7 @@ def test_codepoint_and_grapheme_boundary(project):
     with pytest.raises(EngineError, match="split-grapheme"): validate(project)
 
 
+# 导出时 ASS 按厘秒取整，取整后重叠的 cue 必须报错，不能静默合并。
 def test_ass_quantization_overlap(project):
     second = copy.deepcopy(project["lines"][0]); second.update(id="line-2", order=1, readings=[])
     project["lines"].append(second)
@@ -40,12 +46,14 @@ def test_ass_quantization_overlap(project):
     with pytest.raises(EngineError, match="quantization"): validate(project,for_export=True)
 
 
+# 歌词里的花括号要转义，防止被当成 ASS 指令；时间戳格式也要稳定。
 def test_no_ass_injection():
     assert escaped("{text}") == r"\{text\}"
     with pytest.raises(EngineError): escaped(r"{\pos(0,0)}")
     assert timestamp(360001) == "1:00:00.01"
 
 
+# 注音展示模式只改变输出形态，不能改写原始歌词行。
 def test_modes_preserve_original(project):
     line=project["lines"][0]; before=copy.deepcopy(line)
     assert groups(line,"ruby")[0] == ("今日","きょう")
@@ -53,6 +61,7 @@ def test_modes_preserve_original(project):
     assert line==before
 
 
+# 项目内相对路径如果是指向库外的符号链接，解析资源时必须拒绝。
 def test_symlink_escape(tmp_path):
     outside=tmp_path/"outside"; outside.write_text("x")
     root=tmp_path/"project";root.mkdir();(root/"link").symlink_to(outside)
@@ -60,6 +69,7 @@ def test_symlink_escape(tmp_path):
     with pytest.raises(EngineError,match="escapes"):resolve_asset(root/"project.json",asset)
 
 
+# 词典给出的是假名读音，不是罗马音；候选默认未确认。
 def test_dictionary_uses_kana_not_pronunciation():
     candidates=propose("今日は静かな朝です")
     assert candidates[0]["reading"]=="きょう"
@@ -67,6 +77,7 @@ def test_dictionary_uses_kana_not_pronunciation():
     assert not any(r["confirmed"] for r in candidates)
 
 
+# 真实 libass 排版要落在安全边距内；默认脚本不含卡拉 OK 填色，只有传入人声起点才打开 \kf。
 def test_real_libass_layout_and_overflow(project,tmp_path):
     font=resource_root()/"resources/fonts/NotoSansCJKjp-Regular.otf"
     asset=project["assets"][1];asset.update(location={"kind":"external","path":str(font)},byteSize=font.stat().st_size,sha256=digest(font))
@@ -89,6 +100,7 @@ def test_real_libass_layout_and_overflow(project,tmp_path):
     with pytest.raises(EngineError,match="wide"):build_layout(path)
 
 
+# 成对排版时左行靠左、右行靠右，并在开头倒计时；关掉配对或遇到新段落后规则随之变化。
 def test_pair_layout_and_countdown(project,tmp_path):
     font=resource_root()/"resources/fonts/NotoSansCJKjp-Regular.otf"
     asset=project["assets"][1];asset.update(location={"kind":"external","path":str(font)},byteSize=font.stat().st_size,sha256=digest(font))
@@ -130,6 +142,7 @@ def test_pair_layout_and_countdown(project,tmp_path):
             assert x>=96 and x+w<=1920-96 and y>=72 and y+h<=1080-72
 
 
+# 导出要求每句都有时间；资源 ID 重复也必须在校验阶段失败。
 def test_missing_time_and_duplicate_ids(project):
     project["cues"] = []
     with pytest.raises(EngineError,match="Every lyric"): validate(project,for_export=True)
@@ -137,6 +150,7 @@ def test_missing_time_and_duplicate_ids(project):
     with pytest.raises(EngineError,match="Duplicate"): validate(project)
 
 
+# 导出失败时不能覆盖旁边已有的字幕文件，也不能留下半成品视频。
 def test_failed_export_cannot_clobber_sidecars(project,tmp_path):
     from kana_engine.media import export_video
     path=tmp_path/"project.json";path.write_text(json.dumps(project))
@@ -146,6 +160,7 @@ def test_failed_export_cannot_clobber_sidecars(project,tmp_path):
     assert not (tmp_path/"final.mp4").exists()
 
 
+# 探测视频时长时，进度回调必须从开始信息走到完成，且比例单调不减。
 def test_inspect_reports_progress(tmp_path):
     import subprocess
     from kana_engine.media import inspect_video
@@ -160,6 +175,7 @@ def test_inspect_reports_progress(tmp_path):
     assert seen==sorted(seen, key=lambda item: item[0])
 
 
+# 资源文件内容与记录的哈希不一致时，必须当作已被改动而拒绝。
 def test_failed_asset_hash(project,tmp_path):
     file=tmp_path/"input";file.write_bytes(b"changed")
     asset=copy.deepcopy(project["assets"][0]);asset.update(location={"kind":"external","path":str(file)},byteSize=7)

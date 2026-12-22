@@ -1,4 +1,23 @@
-"""Build an editable draft from independent text and audio-alignment artifacts."""
+"""Build an editable draft from independent text and audio-alignment artifacts.
+
+命令：`python scripts/import_audio_lyrics.py <video> <text.json> <timing.json> <instrumental> <output_dir> [--bottom-margin N]`
+
+调用方：开发者 / 实验流水线。把「歌词文本产物」和「对齐时间产物」合成一份可编辑项目草稿。
+Electron 桌面生成流程不走本脚本；打包 worker 的 allowlist 也不包含它。
+
+输入：视频、文本 JSON（ASR 数组，或带来源信息的 candidate）、对齐 candidates JSON、伴奏 WAV。
+输出目录必须尚不存在。写出 `project.json`、`lyrics.txt`、`lyrics.srt`；
+stdout 打印项目路径和行数。所有行 `confirmed` 为 False。
+
+网络：不需要。只读本地文件并调用 ffprobe/引擎校验。
+
+时间戳无效或文本与对齐 ID 对不上时直接失败，不做钳位、不丢行。
+
+Python 语法（本文件首次说明）：
+- `uuid4().hex`：随机 UUID 的十六进制字符串，用作项目 id。
+- `zip(a, b, strict=True)`：并行遍历两个序列；长度不一致则报错（Python 3.10+）。
+- 列表推导里的条件过滤：用来合并「来源里已有的读音」和「词典补上的、不重叠的读音」。
+"""
 import argparse
 from datetime import datetime, timezone
 import json

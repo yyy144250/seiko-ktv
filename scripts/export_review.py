@@ -1,4 +1,23 @@
-"""Freeze a desktop review into a validated project and export with libass."""
+"""Freeze a desktop review into a validated project and export with libass.
+
+命令：`python scripts/export_review.py <snapshot.json> <destination> [--check-only] [--replace]`
+打包后：`seiko-worker export_review.py ...`
+
+调用方：Electron 导出（`main.mjs`）把当前校对快照冻成项目并导出视频。
+`--check-only` 只校验布局、不启动编码器。开发者也可以对一份 snapshot 做导出。
+
+输入：snapshot JSON（视频路径与哈希、review 行、可选伴奏路径与哈希）；目标视频路径。
+输出：在 snapshot 同目录写 `project.json`；非 check-only 时写出目标视频（及引擎附带字幕）。
+stdout 打印导出结果 JSON。失败时 stderr 最后一行是 `{"userError": "..."}`，
+Electron 会把它展示给用户。
+
+网络：不需要。使用本地 libass / ffmpeg 和打包字体。
+
+Python 语法（本文件首次说明）：
+- 嵌套函数 `asset` / `provenance`：定义在 `build_project` 内部，能直接改外层的 `project`。
+- `getattr(error, 'code', '')`：异常对象可能没有 `code` 属性，没有则用默认空字符串。
+- `except (EngineError, ValueError, OSError)`：捕获这三类异常，转成给 UI 的短错误。
+"""
 import argparse
 from datetime import datetime, timezone
 import json

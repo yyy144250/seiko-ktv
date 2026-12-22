@@ -1,3 +1,6 @@
+// 覆盖：生成流水线的读音-only、对齐失败、取消、选项校验、导入字幕时间，以及人声分离结果的复用。
+// 这些测试不启动 Electron 窗口，用假的 Python 步骤代替真实模型。运行：在 apps/desktop 目录执行 npm test。
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, mkdir } from 'node:fs/promises';
@@ -17,6 +20,7 @@ async function readings(script, args) {
   const lines = JSON.parse(await readFile(args[0], 'utf8'));
   await writeFile(args[1], JSON.stringify(lines.map(l=>({...l,readings:[]}))));
 }
+// 只生成读音时跳过音频阶段；重复歌词仍是两条独立出现，结果落盘且输入指纹可复用判断。
 test('readings-only skips all audio work, keeps repeated occurrences and persists results', async () => {
   const input = await fixture();
   const result = await generateArtifacts({...input,runPython:readings});
@@ -31,6 +35,7 @@ test('readings-only skips all audio work, keeps repeated occurrences and persist
   assert.equal('directory' in publicGeneration(result), false);
   assert.equal(JSON.parse(await readFile(path.join(result.directory,'result.json'))).status,'needs-review');
 });
+// 对齐给出零时长时记为部分失败，已经生成的读音必须保留。
 test('zero-duration alignment remains a partial failure while preserving readings', async () => {
   const input = await fixture(); input.options.align = true;
   const result = await generateArtifacts({...input, runPython:async (script,args)=>{
@@ -47,6 +52,7 @@ test('zero-duration alignment remains a partial failure while preserving reading
   assert.equal(result.phases[3].status,'failed');
   assert.equal(result.lines[0].timing.valid,false);
 });
+// 媒体文件被改过就不能开始计算；中途取消不能发布成成功完成。
 test('changed media blocks computation and abort never publishes successful completion', async () => {
   const input = await fixture(); await writeFile(input.video.path,'changed');
   const failed = await generateArtifacts({...input,runPython:()=>assert.fail('must not compute')});
@@ -56,15 +62,18 @@ test('changed media blocks computation and abort never publishes successful comp
   assert.equal(cancelled.status,'cancelled');
   assert.equal(cancelled.phases[1].status,'cancelled');
 });
+// 生成选项只接受目录内的模型和音频模式，未知模型必须拒绝。
 test('generation options reject unsupported models and audio modes', () => {
   assert.throws(()=>generationOptions({align:true,audio:'upload',model:'untrusted'}));
 });
+// 导入字幕自带时间时跳过对齐，但仍保留重复出现的每一句。
 test('imported cue times bypass alignment without dropping repeated occurrences',async()=>{
   const input=await fixture();
   const importedCues=[{surface:'今日は晴れ',startUs:0,endUs:1000000},{surface:'今日は晴れ',startUs:2000000,endUs:3000000}];
   const result=await generateArtifacts({...input,importedCues,runPython:readings});
   assert.equal(result.phases[3].status,'needs-review');assert.equal(result.lines[1].timing.startUs,2000000);
 });
+// 只改歌词时，校验通过的人声分离音轨可以复用；音轨损坏后必须重新计算，不能继续复用。
 test('correcting lyrics reuses verified stems, while corrupt stems force recomputation',async()=>{
   const input=await fixture();input.options.audio='separate';
   const model='UVR-MDX-NET-Inst_HQ_3.onnx',hash=value=>createHash('sha256').update(value).digest('hex');

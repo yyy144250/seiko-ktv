@@ -1,3 +1,8 @@
+/**
+ * `karaoke.mjs` 的 TypeScript 声明：pair layout、karaoke 开关、倒计时。
+ * 本文件不调用 `window.kana`。
+ */
+
 export const COUNTDOWN_DOTS: number;
 export const COUNTDOWN_MIN_GAP_US: number;
 export const COUNTDOWN_DOT_US: number;

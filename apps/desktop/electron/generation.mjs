@@ -1,3 +1,18 @@
+/**
+ * 本文件编排一次「生成」任务：检查素材、生成平假名、准备/分离音轨、对齐演唱时间。
+ *
+ * 在应用中的位置：
+ * - main.mjs 的 generation:start 调用 generateArtifacts，并把 runPython、publish 注入进来；
+ * - 结果写在当前项目的 generations/<id>/ 下，公开视图经 publicGeneration 去掉本地 directory。
+ *
+ * 给 Go/Node 读者的概念：
+ * - 这是主进程里的异步编排，不是 Python。真正的模型推理在 scripts/*.py，由 runPython 拉起。
+ * - AbortSignal 贯穿每个 phase；取消后已完成阶段仍留在磁盘，status 记为 cancelled。
+ * - result.json 用「写 result.tmp 再 rename」做 atomic save，避免 UI 读到半截 JSON。
+ * - 分离音轨很慢（数分钟），所以会按视频 sha256 + 分离模型哈希复用以前的 stems，
+ *   改一句歌词不会重新分离。
+ */
+
 import { access, readFile, writeFile, mkdir, rename, stat, copyFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -5,22 +20,48 @@ import { createReadStream } from 'node:fs';
 import { cleanText, lyricLines, textDigest } from './domain.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 
+/** 把共享常量再导出，供其它主进程模块使用同一分离模型 id。 */
 export {SEPARATOR_MODEL as separatorModel};
 const separatorModel = SEPARATOR_MODEL;
+
+/**
+ * 校验并规范化生成选项。
+ *
+ * 输入：value.align 必须是 boolean；audio 为 'separate' 或 'original'；model 必须是已知 ASR 模型。
+ * 输出：{align, audio, model}，model 收成规范 id。
+ * 为什么检查：UI 传来的选项会写进 result.json 并传给 Python，非法值不能进入长任务。
+ */
 export function generationOptions(value) {
   if (!value || typeof value.align !== 'boolean' || !['separate', 'original'].includes(value.audio)
       || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
   return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model)};
 }
+
+/**
+ * 判断一份生成结果是否仍对应当前视频和歌词。
+ * 输入：result、video、text。输出：boolean。
+ * 比较 videoId 与歌词 SHA-256；任一变化则旧时间轴过期，校对/导出必须拒绝。
+ */
 export function sameGenerationInput(result, video, text) {
   return Boolean(result && video && result.videoId === video.id && result.textDigest === textDigest(cleanText(text)));
 }
+
+/**
+ * 流式计算文件 SHA-256，避免把整段 wav/视频读进内存。
+ * 输入：file 路径。输出：hex 摘要。
+ */
 export async function hashFile(file) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
 
+/**
+ * 校验某次分离产物是否仍可用。
+ * 输入：stems 目录、当前 video、当前分离模型文件的哈希。
+ * 失败抛错，由 reuseStems 捕获后尝试下一个历史任务。
+ * 时长允许 50ms 误差：采样点数换算与容器时长可能有微小差别。
+ */
 async function verifiedStems(directory, video, modelHash) {
   const report=JSON.parse(await readFile(path.join(directory,'report.json'),'utf8'));
   if(report.model!==separatorModel || report.modelFiles?.[separatorModel]!==modelHash) throw new Error('模型版本不同');
@@ -29,6 +70,19 @@ async function verifiedStems(directory, video, modelHash) {
     if(!asset || Math.abs(asset.samples/asset.sampleRate*1e6-video.metadata.durationUs)>50000 || !asset.channels || await hashFile(path.join(directory,name))!==asset.sha256) throw new Error('缓存校验失败');
   }
 }
+
+/**
+ * 在同一项目的历史 generations 里寻找可复用的分离结果。
+ *
+ * 输入：storage 项目目录、本次 directory、video、signal、modelHash。
+ * 输出：被复用的旧 generation id；找不到则 null。
+ *
+ * 为什么这样找：
+ * - 只复用同一 videoSha256 且 separation 成功的任务。
+ * - 歌词不进入分离缓存键：改词不应重算四分钟的 stems。
+ * - 从 readdir 结果反向扫，优先较新的目录名（UUID 本身无时间序，但 reverse 保持原实现）。
+ * - 校验失败就跳过该目录；只有 abort 才向上抛。
+ */
 // Reuse only verified outputs for the same source and model. Never use lyrics in
 // the separation key: correcting a line must not recompute a four-minute stem.
 async function reuseStems(storage, directory, video, signal, modelHash) {
@@ -49,6 +103,28 @@ async function reuseStems(storage, directory, video, signal, modelHash) {
   return null;
 }
 
+/**
+ * 跑完一次生成流水线。
+ *
+ * 输入：
+ * - root：应用根，用来定位脚本和默认模型目录。
+ * - storage：当前项目目录。
+ * - video / text / options：本次输入快照。
+ * - signal：取消令牌。
+ * - runPython：由 main 注入，负责进程组与超时。
+ * - publish：每提交一次 result 就回调，main 用来 persist 并推 generation:progress。
+ * - importedCues：若字幕导入且正文未改，对齐阶段直接采用文件时间轴。
+ *
+ * 输出：最终 result 对象（含 directory，调用方再用 publicGeneration 剥掉）。
+ *
+ * 阶段：
+ * 0 media：确认视频文件哈希未变，写出 lyrics.json。失败会中止整次任务。
+ * 1 readings：生成平假名，校验行数和 surface 一致。
+ * 2 separation：分离或仅抽取音轨；可复用历史 stems。
+ * 3 alignment：导入时间轴或本地对齐。成功后标 needs-review，因为歌唱对齐仍要人工看。
+ *
+ * 独立阶段失败时保留部分结果，status 变为 partial；media 失败或取消则整次失败。
+ */
 // Orchestration owns status and never edits the user's accepted lyric draft.
 // Persist after each phase so completed work remains visible on partial failure.
 export async function generateArtifacts({root, storage, video, text, options, signal, runPython, publish, importedCues}) {
@@ -65,9 +141,12 @@ export async function generateArtifacts({root, storage, video, text, options, si
     directory, lines, phases: [
       {id: 'media', label: '检查素材', status: 'pending'},
       {id: 'readings', label: '生成平假名', status: 'pending'},
+      // 保留原声且（不对齐，或已有导入时间轴）时，不必分离；对齐阶段仍可能需要抽取的音轨，
+      // 但 original 路径会在 phase 2 里准备 audio.wav。
       {id: 'separation', label: '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
       {id: 'alignment', label: importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
     ], artifacts: []};
+  // 原子提交：先写 tmp 再 rename 成 result.json，然后把克隆交给 publish，避免调用方改到内部对象。
   const commit = async () => {
     const temp = path.join(directory, 'result.tmp');
     await writeFile(temp, JSON.stringify(result, null, 2), {mode: 0o600});
@@ -162,6 +241,7 @@ export async function generateArtifacts({root, storage, video, text, options, si
         : '已生成时间候选，歌唱对齐仍需逐句校对';
     });
     signal.throwIfAborted();
+    // 长任务期间用户可能替换了磁盘上的视频文件，结束前再对一次哈希。
     if (await hashFile(video.path) !== video.metadata.sha256) throw new Error('视频在处理期间已变化，请重新检测素材');
     result.status = result.phases.some(p => p.status === 'failed') ? 'partial' : 'needs-review';
   } catch (error) {
@@ -174,6 +254,11 @@ export async function generateArtifacts({root, storage, video, text, options, si
   return result;
 }
 
+/**
+ * 去掉本地 directory 后的生成结果，供 IPC 发给渲染进程。
+ * 输入：result 或空。输出：不含绝对路径的视图；没有结果时返回 null。
+ * 为什么剥掉 directory：渲染进程不应拿到项目内的真实路径。
+ */
 export function publicGeneration(result) {
   if (!result) return null;
   const {directory, ...view} = result;

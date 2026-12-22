@@ -1,3 +1,6 @@
+// 覆盖：审阅（review）的打开、保存、导出闸门，以及媒体按 Range 流式读取。
+// 这些测试不启动 Electron 窗口，只测 Node 侧审阅与媒体模块。运行：在 apps/desktop 目录执行 npm test。
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile} from 'node:fs/promises';
@@ -11,6 +14,7 @@ function fixture(){
   return {text:'今日は晴れ',video:{id:'video',metadata:{durationUs:5000000}},generation:{id:'generation',videoId:'video',textDigest:textDigest('今日は晴れ'),status:'needs-review',artifacts:[],
     lines:[{id:'one',surface:'今日は晴れ',readings:[{start:0,end:2,reading:'きょう'}],timing:{startUs:0,endUs:2000000}}]}};
 }
+// 重新打开已完成的生成结果时，应恢复已保存的审阅稿，而不是重跑模型或改回原始时间。
 test('opening a finished generation resumes saved review without rerunning models',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   state.review=validateReview(state,{...state.review,lines:state.review.lines.map(l=>({...l,endUs:2500000,confirmed:true}))});
@@ -19,6 +23,7 @@ test('opening a finished generation resumes saved review without rerunning model
   assert.equal(reloaded.generation.lines[0].timing.endUs,2000000);
   assert.equal(requireExportable(reloaded,{generationId:'generation',revision:1}).lines[0].confirmed,true);
 });
+// 提前量（lead-in）是显示设置，保存时不能挪动声学时间，也不能把已确认行改回未确认。
 test('lead-in setting saves independently without moving or unconfirming acoustic times',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.equal(state.review.leadInMs,300);
@@ -28,12 +33,14 @@ test('lead-in setting saves independently without moving or unconfirming acousti
   assert.equal(saved.leadInMs,500);
   assert.throws(()=>validateReview(state,{...state.review,leadInMs:-100}));
 });
+// 旧审阅稿缺 leadInMs 时只迁移一次：补默认值并升 revision，重复打开不能再升。
 test('legacy review migration advances revision once and preserves old export snapshots',()=>{
   const state=fixture();state.review=openReview(state,'generation');delete state.review.leadInMs;
   const migrated=openReview(state,'generation');
   assert.equal(migrated.revision,1);assert.equal(migrated.leadInMs,300);
   state.review=migrated;assert.equal(openReview(state,'generation').revision,1);
 });
+// 成对排版和倒计时是显示选项，保存后歌词时间保持不变，非法 layout 必须拒绝。
 test('pair layout and countdown save without changing lyric times',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.equal(state.review.layout,'pair');assert.equal(state.review.countdown,true);
@@ -42,6 +49,7 @@ test('pair layout and countdown save without changing lyric times',()=>{
   assert.deepEqual(saved.lines,state.review.lines);
   assert.throws(()=>validateReview(state,{...state.review,layout:'stacked'}));
 });
+// 卡拉 OK 填色默认开启，可单独关闭且不改歌词时间；旧稿缺字段时补默认并只升一次 revision。
 test('karaoke fill is on by default and can be turned off without changing lyric times',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.equal(state.review.karaoke,true);
@@ -54,12 +62,14 @@ test('karaoke fill is on by default and can be turned off without changing lyric
   const migrated=openReview(legacy,'generation');
   assert.equal(migrated.karaoke,true);assert.equal(migrated.revision,1);
 });
+// 过期 revision、歌词被改过的生成结果，都不能再保存或导出当前工作。
 test('stale results and revision conflicts cannot mutate or export current work',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.throws(()=>validateReview(state,{...state.review,revision:4}));
   state.text='changed';assert.throws(()=>openReview(state,'generation'));
   assert.throws(()=>requireExportable(state,{generationId:'generation',revision:0,allowUnreviewed:true}));
 });
+// 坏时间轴可以存成草稿；即便显式允许未审阅导出，非法时间也不能放行。
 test('bad timing can be saved as draft, but even explicit unreviewed acceptance cannot export it',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.throws(()=>requireExportable(state,{generationId:'generation',revision:0}));
@@ -68,6 +78,7 @@ test('bad timing can be saved as draft, but even explicit unreviewed acceptance 
   assert.equal(reviewIssues(state.review,5000000)[0].messages.length,1);
   assert.throws(()=>requireExportable(state,{generationId:'generation',revision:1,allowUnreviewed:true}));
 });
+// 注音区间必须落在 Unicode 码点/字形边界上，读音本身只能是平假名。
 test('reading mapping validates codepoint grapheme boundaries and hiragana',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   for(const reading of [{start:0,end:20,reading:'きょう'},{start:0,end:2,reading:'漢字'}])
@@ -75,10 +86,12 @@ test('reading mapping validates codepoint grapheme boundaries and hiragana',()=>
   const changed={...state.review,lines:state.review.lines.map(l=>({...l,surface:'𠮷野',readings:[{start:0,end:2,reading:'よしの'}]}))};
   assert.equal(validateReview(state,changed).lines[0].readings[0].end,2);
 });
+// ASS 字幕按厘秒取整后，原本不相邻的两条 cue 也不能变成重叠。
 test('ASS rounding cannot create overlapping export cues',()=>{
   const issues=reviewIssues({lines:[{id:'a',startUs:1000,endUs:2000},{id:'b',startUs:3000,endUs:9000}]},2000000);
   assert.equal(issues[1].messages.length,1);
 });
+// 本地媒体流要支持按字节定位、后缀范围和 HEAD；非法 Range 必须拒绝。
 test('media streaming supports byte seek, suffix, HEAD and rejects malformed ranges',async()=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'seiko-media-'));const file={path:path.join(dir,'test.wav'),type:'audio/wav'};
   await writeFile(file.path,'0123456789');

@@ -1,7 +1,18 @@
+/**
+ * 波形时间轴的纯计算：峰值、视口夹紧、字幕块命中与拖动。
+ * `WaveformTimeline` 负责画布和指针事件；本模块不调用 `window.kana`，不含 React。
+ *
+ * 时间单位为微秒。拖动后会吸附到 10ms（10000 微秒），最短字幕块 80ms。
+ */
+
+/** 字幕块最短时长：80 毫秒。 */
 export const MIN_CUE_US = 80_000;
+/** 细节波形窗口最短 4 秒。 */
 export const MIN_WINDOW_US = 4_000_000;
+/** 细节波形默认窗口 16 秒。 */
 export const DEFAULT_WINDOW_US = 16_000_000;
 
+/** 把采样切成 `peakCount` 段，每段取绝对值峰值，供画布绘制。 */
 export function peaksFromSamples(samples, peakCount) {
   const length = samples?.length ?? 0;
   const count = Math.max(1, Math.min(Math.max(1, peakCount | 0), Math.max(1, length)));
@@ -21,6 +32,7 @@ export function peaksFromSamples(samples, peakCount) {
   return peaks;
 }
 
+/** 多声道按声道数平均混成单声道。 */
 export function mixToMono(buffer) {
   const length = buffer.length;
   const mixed = new Float32Array(length);
@@ -32,6 +44,7 @@ export function mixToMono(buffer) {
   return mixed;
 }
 
+/** 把视口起点和窗口长度夹到曲目范围内。 */
 export function clampView(startUs, windowUs, durationUs) {
   const duration = Math.max(0, durationUs || 0);
   const window = Math.max(Math.min(MIN_WINDOW_US, duration || MIN_WINDOW_US), Math.min(windowUs || DEFAULT_WINDOW_US, duration || DEFAULT_WINDOW_US));
@@ -39,16 +52,19 @@ export function clampView(startUs, windowUs, durationUs) {
   return {startUs: Math.max(0, Math.min(startUs || 0, maxStart)), durationUs: window || duration || MIN_WINDOW_US};
 }
 
+/** 时间映射到画布 x 坐标。 */
 export function timeToX(timeUs, viewStartUs, viewDurationUs, width) {
   if (!viewDurationUs || !width) return 0;
   return ((timeUs - viewStartUs) / viewDurationUs) * width;
 }
 
+/** 画布 x 坐标映射回时间。 */
 export function xToTime(x, viewStartUs, viewDurationUs, width) {
   if (!width) return viewStartUs;
   return viewStartUs + (x / width) * viewDurationUs;
 }
 
+/** 拖动边界：不能越过上一句结束或下一句开始。 */
 export function neighborBounds(lines, index, durationUs) {
   const previous = lines[index - 1];
   const next = lines[index + 1];
@@ -58,6 +74,10 @@ export function neighborBounds(lines, index, durationUs) {
   };
 }
 
+/**
+ * 应用字幕块拖动。`move` 平移整句并保持时长；`start`/`end` 只改一端。
+ * 结果夹在邻居边界内，并吸附到 10ms。
+ */
 export function applyCueDrag({mode, startUs, endUs, deltaUs, minStartUs = 0, maxEndUs}) {
   const minDur = MIN_CUE_US;
   let start = startUs, end = endUs;
@@ -96,6 +116,10 @@ export function applyCueDrag({mode, startUs, endUs, deltaUs, minStartUs = 0, max
   return {startUs: Math.round(start), endUs: Math.round(end)};
 }
 
+/**
+ * 命中测试：从后往前找字幕块。靠近左右边缘 `handlePx` 像素视为改起点/终点，
+ * 中间视为整块移动。
+ */
 export function hitTestCue(x, cues, handlePx = 8) {
   for (let i = cues.length - 1; i >= 0; i--) {
     const cue = cues[i];
@@ -107,6 +131,7 @@ export function hitTestCue(x, cues, handlePx = 8) {
   return null;
 }
 
+/** 当前视口内可见的字幕块及其左右像素坐标。无效时间的行会被跳过。 */
 export function visibleCues(lines, viewStartUs, viewDurationUs, width) {
   const viewEndUs = viewStartUs + viewDurationUs;
   return lines.flatMap((line, index) => {

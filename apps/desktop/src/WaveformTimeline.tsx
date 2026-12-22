@@ -1,3 +1,13 @@
+/**
+ * 校对页的波形时间轴：全曲概览、当前窗口细节波形、可拖动的字幕时间块。
+ *
+ * 本组件不调用 `window.kana`。音轨通过 `sourceUrl`（通常是 `kana.reviewMedia`
+ * 返回的本地 URL）用 `fetch` + Web Audio 解码。拖动结果通过 `onDrag` 回写
+ * 父组件的 Review state。
+ *
+ * React：`useState` 保存峰值、视口和跟随开关；`useRef` 保存拖动会话；
+ * `useEffect` 负责加载峰值、跟随播放、重绘画布、监听滚轮缩放。
+ */
 import {useEffect, useMemo, useRef, useState, type PointerEvent} from 'react';
 import type {ReviewLine} from './types';
 import {
@@ -5,8 +15,10 @@ import {
   neighborBounds, peaksFromSamples, timeToX, visibleCues, xToTime,
 } from '../shared/waveform.mjs';
 
+/** 一次字幕块拖动会话。`mode` 为整块移动或改起点/终点。 */
 type Drag = {index: number; mode: 'move' | 'start' | 'end'; originX: number; startUs: number; endUs: number};
 
+/** 微秒格式化为 `m:ss.ss`。 */
 function formatClock(us: number) {
   const total = Math.max(0, us) / 1e6;
   const minutes = Math.floor(total / 60);
@@ -14,6 +26,7 @@ function formatClock(us: number) {
   return `${minutes}:${seconds.toFixed(2).padStart(5, '0')}`;
 }
 
+/** 拉取音轨、解码、混成单声道并提取峰值。用完关闭 AudioContext。 */
 async function loadPeaks(url: string, peakCount: number) {
   const response = await fetch(url);
   if (!response.ok) throw new Error('音轨读取失败');
@@ -27,6 +40,7 @@ async function loadPeaks(url: string, peakCount: number) {
   }
 }
 
+/** 在 canvas 上绘制当前视口的波形，并标出已播放区域和播放头。 */
 function drawWaveform(canvas: HTMLCanvasElement, peaks: Float32Array | null, viewStartUs: number, viewDurationUs: number, durationUs: number, positionUs: number, color: string) {
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -65,6 +79,10 @@ function drawWaveform(canvas: HTMLCanvasElement, peaks: Float32Array | null, vie
   ctx.fillRect(Math.max(0, Math.min(width - 2, played)), 0, 2, height);
 }
 
+/**
+ * 波形时间轴。点波形跳转播放位置；拖字幕块改时间。
+ * `onDragStart` 在真正开始拖动时调用，供父组件压入撤销栈。
+ */
 export function WaveformTimeline({durationUs, position, lines, selected, sourceUrl, disabled, onSeek, onSelect, onDragStart, onDrag}: {
   durationUs: number; position: number; lines: ReviewLine[]; selected: number; sourceUrl?: string; disabled: boolean;
   onSeek: (seconds: number) => void; onSelect: (index: number) => void;
@@ -84,11 +102,13 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
   const positionUs = Math.round(position * 1e6);
   const cueItems = visibleCues(lines, view.startUs, view.durationUs, cueWidth);
 
+  // 曲目或音轨变化时重置视口。
   useEffect(() => {
     setWindowUs(Math.min(durationUs || DEFAULT_WINDOW_US, DEFAULT_WINDOW_US));
     setViewStartUs(0);
   }, [durationUs, sourceUrl]);
 
+  // 字幕轨道宽度变化时更新，用于把时间映射成像素。
   useEffect(() => {
     const node = cues.current;
     if (!node) return;
@@ -99,6 +119,7 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
     return () => observer.disconnect();
   }, []);
 
+  // 音轨 URL 变化时重新解码峰值。`cancelled` 防止卸载后 setState。
   useEffect(() => {
     if (!sourceUrl) {
       setPeaks(null);
@@ -119,6 +140,7 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
     return () => { cancelled = true; };
   }, [sourceUrl]);
 
+  // 跟随播放：播放头离开当前窗口时，把窗口挪到播放头前方约 30% 处。
   useEffect(() => {
     if (!follow) return;
     if (positionUs < view.startUs || positionUs > view.startUs + view.durationUs) {
@@ -126,6 +148,7 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
     }
   }, [follow, positionUs, view.startUs, view.durationUs, durationUs]);
 
+  // 选中句不在视口内时，把窗口滚到该句起点附近。
   useEffect(() => {
     const line = lines[selected];
     if (!line || !Number.isSafeInteger(line.startUs)) return;
@@ -134,11 +157,13 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
     }
   }, [selected]);
 
+  // 峰值、视口或播放位置变化时重绘两块 canvas。
   useEffect(() => {
     if (overview.current) drawWaveform(overview.current, peaks, 0, durationUs || 1, durationUs || 1, positionUs, '#f3a8c2');
     if (detail.current) drawWaveform(detail.current, peaks, view.startUs, view.durationUs, durationUs || 1, positionUs, '#ee8aaf');
   }, [peaks, view.startUs, view.durationUs, durationUs, positionUs, cueWidth]);
 
+  // 细节波形上滚轮缩放，并以指针下的时间为锚点。
   useEffect(() => {
     const node = detail.current;
     if (!node) return;
@@ -156,11 +181,13 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
     return () => node.removeEventListener('wheel', onWheel);
   }, [view.startUs, view.durationUs, durationUs]);
 
+  /** 指针相对元素左缘的 x，夹在元素宽度内。 */
   function localX(event: PointerEvent<HTMLElement>, node: HTMLElement) {
     const box = node.getBoundingClientRect();
     return Math.max(0, Math.min(box.width, event.clientX - box.left));
   }
 
+  /** 把视口内的 x 转成秒并通知父组件 seek。 */
   function seekAt(x: number, width: number, startUs: number, spanUs: number) {
     onSeek(Math.max(0, Math.min(durationUs, xToTime(x, startUs, spanUs, width))) / 1e6);
   }
@@ -189,6 +216,7 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
       if (!seeking.current || !detail.current) return;
       seekAt(localX(event, detail.current), detail.current.clientWidth, view.startUs, view.durationUs);
     }} onPointerUp={() => { seeking.current = false; }}/>
+    {/* 字幕块拖动：按下命中后记录会话；移动超过 3px 才算拖动并压入撤销栈。 */}
     <div ref={cues} className="wave-cues" aria-label="字幕时间块" onPointerDown={event => {
       if (disabled || !cues.current) return;
       const width = cues.current.clientWidth || 1;

@@ -1,4 +1,25 @@
-"""Generate owned synthetic media and verify real subtitle exports and timing."""
+"""Generate owned synthetic media and verify real subtitle exports and timing.
+
+命令：`python scripts/validate_s0.py [--output outputs/s0]`
+
+调用方：开发者做 S0 媒体/导出验收。Electron 与打包流水线都不调用本脚本。
+输出目录必须尚不存在。
+
+输入：无外部 MV。脚本用 ffmpeg lavfi 自己生成合成视频和音频脉冲，以及一份合成伴奏。
+输出：各用例的 mkv/mp4、project JSON、抽帧 PNG、对比图 `comparison.png`、`report.json`；
+stdout 打印同一份 report。同步误差超阈值则断言失败。
+
+网络：不需要。
+
+合成素材说明：原声音频是 600 Hz 脉冲，替换用伴奏是 1200 Hz 脉冲。
+导出后测量画面白块与音频脉冲的时间差，用来验证时间轴和换轨，而不是评估分离或对齐质量。
+用例覆盖：恒定帧率、时间戳平移、可变帧率 + 替换伴奏。
+
+Python 语法（本文件首次说明）：
+- `*, shifted=False`：星号后面的参数只能用关键字传入，避免位置参数传错。
+- `copy` 模块未在本文件使用业务逻辑里改对象别名；项目 dict 由 `make_project` 新建。
+- `np.r_[True, values[:-1] <= 200]`：把「前一采样」拼到当前序列前，用来找上升沿。
+"""
 import argparse
 import copy
 import json

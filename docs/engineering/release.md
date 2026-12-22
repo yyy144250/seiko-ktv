@@ -4,30 +4,49 @@
 
 ## GitHub 版本发布（2026-11-06）
 
-当前按用户决定采用 GitHub Releases 分发开发包，不将 Developer ID 和公证作为开发版发布的前置条件。仓库保持私有；有仓库权限的账号可下载 Release 资产。macOS 对网络下载应用的系统检查仍然存在，发布说明明确标注未公证。
+当前按用户决定采用 GitHub Releases 分发开发包，不将 Developer ID 和公证作为开发版发布的前置条件。macOS 对网络下载应用的系统检查仍然存在，发布说明明确标注未公证。Windows 开发包目前未做 Authenticode 签名。
 
 根目录 `VERSION` 是版本号事实源，格式为 `MAJOR.MINOR.PATCH`。`scripts/version.py` 同步 Electron package/lockfile、Python 项目和引擎版本，界面从 package.json 读取版本。GitHub 开发预览使用 prerelease 标记；数字版本本身可用于 macOS 两个 Bundle 版本字段。
 
 每个版本对应固定 Git 标签和源码提交，安装包名包含版本与架构。修复递增 PATCH、功能递增 MINOR、不兼容大改递增 MAJOR；不替换已发布版本的同名安装包。`release.json` 和 `SHA256SUMS.txt` 记录源提交与产物摘要。应用中也包含 build.json，供后续定位当前安装的是哪个构建。
+
+自动发布走 GitHub Actions，工作流文件是 `.github/workflows/release.yml`。推送与 `VERSION` 一致的 `v*` 标签后：
+
+1. `macos-latest` 安装依赖，运行 `scripts/prepare_native.py` 准备可搬迁的 ffmpeg / libass，测试后打出 macOS ZIP 和 DMG。
+2. `windows-latest` 用 MSYS2 安装 libass，同样准备原生工具并打出 Windows ZIP。
+3. 两个平台都成功后，`assemble_release.py` 合并产物，`publish_release.py` 创建 draft prerelease，核对远程 SHA-256 后再公开。
 
 ```sh
 # 编辑 VERSION 后同步，完成测试并提交全部代码和文档。
 .venv/bin/python scripts/version.py
 .venv/bin/python scripts/version.py --check
 
-# 从已提交且干净的源码构建，打包器拒绝陈旧的 worker。
-.venv/bin/python scripts/build_engine.py --desktop
-.venv/bin/python scripts/audit_bundle.py dist/seiko-worker
-.venv/bin/python scripts/package_desktop.py --release --dmg --output dist/releases/v0.1.0/seiko.app
-
-# 确认本地构建后推送对应代码与版本标签。
-git tag -a v0.1.0 -m 'seiko v0.1.0'
+# 写好 docs/releases/vX.Y.Z.md 并提交后，推送代码和标签。
+git tag -a vX.Y.Z -m 'seiko vX.Y.Z'
 git push origin main
-git push origin v0.1.0
-.venv/bin/python scripts/publish_release.py dist/releases/v0.1.0 --repo yyy144250/seiko-ktv --notes docs/releases/v0.1.0.md
+git push origin vX.Y.Z
 ```
 
-发布脚本先建立草稿、上传 DMG/ZIP/manifest/校验清单，再核对 GitHub 返回的每个资产字节数和 SHA-256，通过后发布 prerelease。失败保留草稿，不暴露不完整下载；重试前检查已有草稿，不通过覆盖资产改变历史版本。大文件只作为 Release 附件上传，Git 仅保存源码、文档与小型资源。
+标签必须指向已包含该工作流的提交。已发布的同名 Release 不会被覆盖。本地仍可分别打包，但正式发布需要两个平台的产物：
+
+```sh
+# macOS
+.venv/bin/python scripts/prepare_native.py
+.venv/bin/python scripts/build_engine.py --desktop
+.venv/bin/python scripts/audit_bundle.py dist/seiko-worker
+.venv/bin/python scripts/package_desktop.py --release --dmg --output dist/releases/macos/seiko.app
+
+# Windows x64
+.venv/Scripts/python scripts/prepare_native.py
+.venv/Scripts/python scripts/build_engine.py --desktop
+.venv/Scripts/python scripts/package_windows.py --release --output dist/releases/windows/seiko-windows
+
+# 合并后发布
+.venv/bin/python scripts/assemble_release.py --macos dist/releases/macos --windows dist/releases/windows --output dist/releases/vX.Y.Z
+.venv/bin/python scripts/publish_release.py dist/releases/vX.Y.Z --repo yyy144250/seiko-ktv --notes docs/releases/vX.Y.Z.md
+```
+
+发布脚本先建立草稿、上传两个平台的安装包、manifest 和校验清单，再核对 GitHub 返回的每个资产字节数和 SHA-256，通过后发布 prerelease。失败保留草稿，不暴露不完整下载；重试前检查已有草稿，不通过覆盖资产改变历史版本。大文件只作为 Release 附件上传，Git 仅保存源码、文档与小型资源。
 
 首版说明见 [v0.1.0](../releases/v0.1.0.md)。运行环境、模型权重和项目格式拥有独立的兼容约束，应用版本递增不自动意味着项目格式需要迁移。
 

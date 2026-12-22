@@ -1,4 +1,13 @@
+/**
+ * 校对草稿的结构编辑：拆句、合并、删除。返回新的 `Review` 对象，不改原对象。
+ * 由 `ReviewStep` 在用户操作时调用；本模块不访问 `window.kana`，不含 React。
+ */
+
 // All offsets are Unicode code points; a split may not bisect a grapheme or ruby.
+/**
+ * 在码点偏移 `offset` 处拆句。拆分时间 `splitUs` 必须落在本句起止之间。
+ * 不能切断 grapheme 或一组注音；拆出的两句都会取消 confirmed。
+ */
 export function splitLine(review, index, offset, splitUs, newId) {
   const line = review.lines[index];
   if (!line) throw new Error('请选择要拆分的句子');
@@ -20,6 +29,10 @@ export function splitLine(review, index, offset, splitUs, newId) {
   return {...review,lines:[...review.lines.slice(0,index),left,right,...review.lines.slice(index+1)]};
 }
 
+/**
+ * 把当前句与下一句合并。中间插入一个空格；右侧注音下标整体平移。
+ * `sourceIds` 去重合并，便于追溯生成结果。
+ */
 export function mergeLine(review, index) {
   const left=review.lines[index], right=review.lines[index+1];
   if (!left || !right) throw new Error('没有可以合并的下一句');
@@ -30,6 +43,9 @@ export function mergeLine(review, index) {
   return {...review,lines:[...review.lines.slice(0,index),merged,...review.lines.slice(index+2)]};
 }
 
+/**
+ * 删除指定句。若被删句带段落标记，把标记传给原来的下一句，避免段落边界丢失。
+ */
 export function deleteLine(review,index) {
   if (!review.lines[index]) throw new Error('请选择要删除的句子');
   const lines=review.lines.filter((_,i)=>i!==index);

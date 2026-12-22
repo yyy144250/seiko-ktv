@@ -1,4 +1,25 @@
-"""Align known text with local audio, retaining line IDs and original text."""
+"""Align known text with local audio, retaining line IDs and original text.
+
+命令：`python scripts/align_local.py <audio> <lyrics> <output_dir> [--model ID] [--cache DIR] [--asr-windows]`
+打包后：`seiko-worker align_local.py ...`；`refine_line.py` 也会在同一进程内调用本模块的 `main()`。
+
+调用方：
+- Electron 生成流程（`generation.mjs`）在已有歌词文本后做整曲对齐。
+- `refine_line.py` 对用户划定的时间窗口做单句局部对齐。
+- 开发者可对 TXT 或 ASR/来源 JSON 做对齐实验。
+
+输入：音频；歌词为 TXT（一行一句）或 JSON（数组，或带 `lines` / `candidate.lines`）；
+输出目录必须尚不存在。模型必须已在本地（`download=False`）。
+输出：`raw.json`、成功时 `candidates.json`、`report.json`；stdout 打印 report。
+对齐失败时仍写 report，不在这里改歌词正文。
+
+网络：不需要。`resolve_model_path(..., download=False)`，缺模型即失败。
+
+Python 语法（本文件首次说明）：
+- `isinstance(data, list)`：运行时判断对象类型。
+- `data.get("lines", default)`：dict 没有该键时返回默认值，避免 KeyError。
+- `**options`：把 dict 拆成关键字参数传给函数。
+"""
 import argparse
 from importlib.metadata import version
 import json
@@ -47,6 +68,7 @@ def main():
     started = time.monotonic()
     model, device = load_aligner(model_path)
     # A singing spike: avoid default 3-second word cap and speech VAD trimming.
+    # 演唱对齐不能套用语音识别的默认：单词最长 3 秒、VAD 静音裁剪都会切坏长音。
     options = {"original_split": True, "regroup": False, "remove_instant_words": False,
                "max_word_dur": None, "word_dur_factor": None, "nonspeech_skip": None,
                "suppress_silence": False, "vad": False, "verbose": False}

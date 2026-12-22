@@ -2,6 +2,21 @@
 
 Requires requirements.txt beside this file. This is documentation validation,
 not the future application's complete domain or IO validator.
+
+校验文档链接和设计契约，不读取媒体或模型。需要本目录旁的
+requirements.txt。这是文档校验，不是未来应用的完整领域或 IO 校验器。
+
+调用方式：在仓库根执行
+`/Users/yyuanzhang/codes/seiko-ktv/.venv/bin/python docs/contracts/validate.py`
+（或 README 中的 `.venv/bin/python docs/contracts/validate.py`）。
+Electron 和 `scripts/*.py` 不调用本文件；引擎运行时校验在
+`kana_engine.project.validate`。
+
+给 Go/Node 读者的概念：
+- `pathlib.Path(__file__).resolve().parent`：本脚本所在目录。
+- `copy.deepcopy`：深拷贝，改副本不会影响原示例 JSON。
+- `os.walk`：递归遍历目录；改写 `children[:]` 可跳过排除目录。
+- `if __name__ == "__main__":`：仅直接运行本文件时执行 `main()`。
 """
 
 import copy
@@ -18,16 +33,36 @@ ROOT = CONTRACTS.parents[1]
 
 
 def load(path):
+    """读取 UTF-8 JSON 文件并解析为 Python 对象。
+
+    输入：path，`pathlib.Path`。
+    输出：解析后的 dict 或 list。
+    失败：文件缺失或 JSON 非法时由 pathlib / json 抛出。
+    """
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def check(condition, message):
+    """断言条件为真，否则抛出带说明的 ValueError。
+
+    输入：condition 为任意值，按真值判断；message 为失败说明。
+    输出：无。
+    失败：condition 为假时抛 `ValueError(message)`。
+    """
     if not condition:
         raise ValueError(message)
 
 
 def check_project_example(project):
-    """Cross-field checks for the supplied example; no filesystem IO claims."""
+    """Cross-field checks for the supplied example; no filesystem IO claims.
+
+    对示例工程做跨字段检查；不声称做过文件系统 IO。
+
+    输入：project，已通过 Schema 的示例工程 dict。时间字段为微秒。
+    输出：无。
+    失败：重复 ID、缺失引用、读音区间非法、Cue 越界或一行多个 Cue 时抛
+    `ValueError`。
+    """
     assets = {asset["id"]: asset for asset in project["assets"]}
     lines = {line["id"]: line for line in project["lines"]}
     check(len(assets) == len(project["assets"]), "Duplicate asset IDs")
@@ -51,6 +86,15 @@ def check_project_example(project):
 
 
 def main():
+    """运行契约校验：Schema、示例、拒绝用例、本地 Markdown 链接。
+
+    输入：无。读取 `docs/contracts/` 下的 schema、examples，以及仓库内
+    Markdown 文件。
+    输出：无。每项通过时向 stdout 打印 `PASS ...`。最后声明未测试模型、
+    媒体质量、字素合规、文件系统授权或应用行为。
+    失败：Schema 非法、示例不通过、非法用例被接受、或存在断开的本地链接
+    时抛出异常，进程以非零状态结束。
+    """
     validators = {}
     for name in ("project", "worker-message"):
         schema = load(CONTRACTS / f"{name}.schema.json")
@@ -97,6 +141,7 @@ def main():
     broken = []
     # Validate maintained project documentation, not vendored package READMEs
     # or local model/build caches whose relative links target upstream repos.
+    # 只校验本仓库维护的文档，跳过第三方 README 和本地模型/构建缓存。
     excluded = {".git", ".local", ".venv", "outputs", "build", "dist", "node_modules", "__pycache__"}
     markdown_files = []
     for directory, children, files in os.walk(ROOT):

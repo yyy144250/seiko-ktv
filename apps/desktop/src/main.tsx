@@ -1,3 +1,14 @@
+/**
+ * 桌面 UI 入口与工作室主状态机。
+ *
+ * Electron preload 把主进程能力挂到 `window.kana`。本文件几乎所有持久化、选文件、
+ * 模型调用、生成、校对保存和导出都通过 `window.kana` 发 IPC。浏览器预览没有
+ * `window.kana`，只能改本地 state。
+ *
+ * React：`Studio` 用 `useState` 在项目库和工作室之间切换。`App` 持有工作区、
+ * 页面、草稿、校对、忙碌状态；多个 `useEffect` 负责加载工作区、订阅进度、
+ * 切页滚顶、任务计时、离开页面前拦截，以及脏数据自动保存。
+ */
 import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
 import type { Candidate, ProfileInput, Workspace, GenerationOptions, Review, ReviewMedia, LocalModels, LyricSearch } from './types';
@@ -13,13 +24,20 @@ import {Library} from './Library';
 import {Brand} from './Brand';
 import {ASR_MODELS, DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
 
+/** 空工作区，加载完成前作为初始 state。 */
 const empty: Workspace = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
+/** 模型配置表单的空白值。 */
 const freshProfile: ProfileInput = {name: '', baseUrl: '', model: '', kind: 'text', apiKey: ''};
 
+/**
+ * 根组件。桌面模式先显示项目库；浏览器预览直接进入工作室。
+ * `editing` 为 true 时渲染 `App`。
+ */
 function Studio(){
   const [editing,setEditing]=useState(!window.kana);
   return editing?<App back={()=>setEditing(false)}/>:<Library enter={()=>setEditing(true)}/>;
 }
+/** 工作室：五步流程 + 模型设置。`back` 返回项目库。 */
 function App({back}:{back:()=>void}) {
   const api = window.kana;
   const [workspace, setWorkspace] = useState<Workspace>(empty);
@@ -54,6 +72,7 @@ function App({back}:{back:()=>void}) {
   const [reviewMedia, setReviewMedia] = useState<ReviewMedia|null>(null);
   const [ready, setReady] = useState(!api);
   const file = useRef<HTMLInputElement>(null);
+  // 挂载时加载工作区，并订阅任务进度与生成状态。卸载时取消订阅。
   useEffect(() => {
     if (!api) return;
     unwrap(api.load()).then(data => {
@@ -73,6 +92,7 @@ function App({back}:{back:()=>void}) {
     return () => { offProgress(); offGeneration(); };
   }, []);
   useEffect(()=>{window.scrollTo(0,0);},[page]);
+  // 忙碌或正在选视频时记下任务开始时间，供进度条显示已用时。
   useEffect(()=>{
     if(busy||choosingVideo){setJobStarted(current=>current??Date.now());return;}
     setJobStarted(null);
@@ -83,12 +103,16 @@ function App({back}:{back:()=>void}) {
     return ()=>window.clearInterval(timer);
   },[jobStarted]);
   const elapsedMs=jobStarted?Math.max(0,now-jobStarted):0;
+  // dirty-state：校对草稿与已保存快照的 JSON 不一致即视为未保存。
   const reviewDirty = !!review && JSON.stringify(review)!==JSON.stringify(workspace.review);
+  // dirty-state：歌词正文、标题或来源相对工作区有改动。
   const dirty = workspace.text !== text || workspace.title !== title || workspace.source !== source;
   const savedProfile = workspace.profiles.find(p => p.id === form.id);
+  // dirty-state：模型表单有新密钥、勾选清除，或字段相对已保存配置有变化。
   const profileDirty = Boolean(form.apiKey || form.clearKey || (savedProfile
     ? form.name !== savedProfile.name || form.baseUrl !== savedProfile.baseUrl || form.model !== savedProfile.model || form.kind !== savedProfile.kind
     : form.name || form.baseUrl || form.model));
+  // 有未保存修改或任务进行中时，拦截关闭窗口。
   useEffect(() => {
     const handler = (event: BeforeUnloadEvent) => { if (dirty || reviewDirty || profileDirty || busy || saving || choosingVideo) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', handler);
@@ -98,11 +122,13 @@ function App({back}:{back:()=>void}) {
   const profiles = workspace.profiles;
   const selectedTextModel = profiles.find(p => p.id === textModel);
   const selectedAudioModel = profiles.find(p => p.id === audioModel);
+  /** 切页。进入校对/导出前先打开 Review；进入设置时记住返回页。 */
   function navigate(next: WorkflowPage | 'settings') {
     if (next === 'settings' && page !== 'settings') setSettingsReturn(page);
     if(next==='review'||next==='export') { void enterReview(next); return; }
     setPage(next);
   }
+  /** 打开校对草稿和预览媒体。歌词未保存时拒绝进入。 */
   async function enterReview(target:'review'|'export'='review') {
     if(!api||!workspace.generation||busy)return;
     if(dirty){setError('请先保存歌词；如果正文已变化，需要重新生成后校对');return;}
@@ -115,6 +141,9 @@ function App({back}:{back:()=>void}) {
       setPage(target);
     });
   }
+  /**
+   * 保存校对。若保存期间用户又改了 review，只更新 revision，避免覆盖新编辑。
+   */
   async function saveReview(continueToExport=false) {
     if(!api||!review||busy)return false;
     let success=false;
@@ -129,6 +158,7 @@ function App({back}:{back:()=>void}) {
     setSaving(false);
     return success;
   }
+  /** 导出成片。校对仍 dirty 时直接返回。 */
   async function exportReview(allowUnreviewed:boolean) {
     if(!api||!review||reviewDirty||busy)return;
     setBusy(true);setProgress('正在准备导出…');setProgressRatio(null);
@@ -138,12 +168,14 @@ function App({back}:{back:()=>void}) {
     });
     setBusy(false);
   }
+  /** 请求主进程重新对齐当前句。校对未保存时拒绝。 */
   async function refineLine(lineId:string){
     if(!api||!review||reviewDirty||busy)return null;
     setBusy(true);setError('');
     try{return await unwrap(api.refineLine({generationId:review.generationId,revision:review.revision,lineId}));}
     catch(error){fail(error);return null;}finally{setBusy(false);}
   }
+  /** 选择并导入 MV。歌词或校对未保存时拒绝更换。 */
   async function chooseVideo() {
     if (!api) return;
     if(reviewDirty||dirty){setError('请先保存歌词和校对，再更换视频');return;}
@@ -165,6 +197,7 @@ function App({back}:{back:()=>void}) {
     } catch (e) { fail(e); }
     setChoosingVideo(false);
   }
+  /** 重新探测当前视频元数据。 */
   async function inspectVideo() {
     if (!api) return;
     setChoosingVideo(true);
@@ -178,6 +211,7 @@ function App({back}:{back:()=>void}) {
     });
     setChoosingVideo(false);
   }
+  /** 启动生成。歌词未保存或校对 dirty 时拒绝。 */
   async function startGeneration() {
     if (!api || !workspace.video || dirty || busy) return;
     if(reviewDirty){setError('校对页有未保存修改，请先保存校对再重新生成');return;}
@@ -190,7 +224,11 @@ function App({back}:{back:()=>void}) {
     setBusy(false);
   }
   function fail(e: unknown) { setError(e instanceof Error ? e.message : '操作失败'); }
+  /** 统一清提示、跑异步操作、把异常写到 error。 */
   async function action(fn: () => Promise<void>) { setError(''); setNotice(''); try { await fn(); } catch(e) { fail(e); } }
+  /**
+   * 保存歌词草稿。浏览器预览只写入内存。保存期间若用户继续输入，不覆盖正在编辑的 text/title。
+   */
   async function save() {
     let success = false;
     setSaving(true);
@@ -206,30 +244,38 @@ function App({back}:{back:()=>void}) {
     setSaving(false);
     return success;
   }
+  /** 进入生成步。有未保存歌词时先保存。 */
   async function continueToProcessing() {
     if (!workspace.video || !text.trim() || busy || saving) return;
     if (dirty && !await save()) return;
     setPage('processing');
   }
+  /** 导入 TXT。浏览器预览走隐藏 file input。 */
   async function importText() {
     if (!api) { file.current?.click(); return; }
     await action(async () => { const value = await unwrap(api.importText()); if (value !== null) {setText(value); setSource('paste');} });
   }
+  /** 导入带时间轴的字幕。未保存的歌词或校对会阻止导入。 */
   async function importSubtitles(){
     if(!api||busy)return;
     if(dirty||reviewDirty){setError('请先保存当前歌词和校对，再导入时间轴字幕');return;}
     await action(async()=>{const data=await unwrap(api.importSubtitles());if(!data)return;setWorkspace(data);setText(data.text);setSource(data.source);setReview(null);setReviewMedia(null);setNotice(data.importedSubtitles?.warning||'字幕已导入');});
   }
+  /** 列出或安装本地模型。 */
   async function modelAction(id?:string){
     if(!api||busy)return;setBusy(true);
     await action(async()=>{setModels(await unwrap(id?api.installModel({id}):api.listModels()));setNotice(id?'模型已安装，可用于本地处理':'模型状态已刷新');});setBusy(false);
   }
+  /**
+   * 搜索或抓取网站歌词。抓取时记下当时正文到 `candidateBase`，便于提示「正文已变化」。
+   */
   async function lookupLyrics(url?:string){
     if(!api||busy)return;setBusy(true);const captured=text;
     await action(async()=>{if(url){const result=await unwrap(api.fetchLyrics({url,text:captured}));setCandidate(result);setCandidateBase(captured);setReplace(false);}
       else {const value=await unwrap(api.searchLyrics({title}));setSearch(value);if(value.status==='source-unavailable')setNotice('网站暂时不可用，可以切换粘贴歌词或从音轨听写');}});setBusy(false);
   }
   async function testProfile(id:string){if(!api||busy)return;setBusy(true);await action(async()=>{const result=await unwrap(api.testProfile({id}));setNotice(result.message);});setBusy(false);}
+  /** 保存模型配置。浏览器预览拒绝保存密钥。 */
   async function saveProfile() {
     setSaving(true);
     await action(async () => {
@@ -241,6 +287,10 @@ function App({back}:{back:()=>void}) {
     });
     setSaving(false);
   }
+  /**
+   * 生成歌词候选。结果只写入 `candidate`，不自动覆盖正文。
+   * `capturedText` 记录任务开始时的正文，供应用前比较。
+   */
   async function generate(mode: 'text' | 'audio') {
     const capturedText = text;
     setBusy(true); setReplace(false); setProgress('');
@@ -253,9 +303,12 @@ function App({back}:{back:()=>void}) {
     });
     setBusy(false);
   }
+  // 候选应用规则：听写结果必须对应当前 MV；正文非空时必须勾选替换；忙碌中不可应用。
   const wrongVideoCandidate = candidate?.source === 'asr' && candidate.details.videoId !== workspace.video?.id;
   const canApply = candidate && (!text.trim() || replace) && !busy && !wrongVideoCandidate;
   const pendingSave=useRef('');
+  // autosave：就绪且非忙碌时，脏草稿或脏校对在 1200ms 后自动保存。
+  // `pendingSave` 记住已排队的快照，避免同一内容重复提交。
   useEffect(()=>{
     if(!ready||!api||busy||saving||choosingVideo||(!dirty&&!reviewDirty))return;
     const key=JSON.stringify([workspace.revision,text,title,source,review]);
@@ -266,6 +319,7 @@ function App({back}:{back:()=>void}) {
     },1200);
     return ()=>clearTimeout(timer);
   },[ready,busy,saving,choosingVideo,dirty,reviewDirty,text,title,source,review,workspace.revision]);
+  /** 返回项目库。模型设置未保存则拦截；歌词/校对 dirty 时先保存。 */
   async function goHome(){
     if(profileDirty){setError('请先保存或取消模型设置');return;}
     if(dirty||reviewDirty){
@@ -360,4 +414,5 @@ function App({back}:{back:()=>void}) {
     </main>
   </div>;
 }
+// 把 React 树挂到 #root。桌面窗口和浏览器预览共用这一入口。
 createRoot(document.getElementById('root')!).render(<Studio/>);

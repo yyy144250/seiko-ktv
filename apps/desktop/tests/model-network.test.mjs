@@ -1,8 +1,12 @@
+// 覆盖：真实本机 HTTP 下，文本聊天和音频转写是否打到各自的接口。
+// 这些测试不启动 Electron 窗口，只起一个临时 Node HTTP 服务。运行：在 apps/desktop 目录执行 npm test。
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {requestModel} from '../electron/model-client.mjs';
+// 文本走 /chat/completions，音频走 multipart 的 /audio/transcriptions，两条路径不能混用。
 test('real local HTTP transport sends text and multipart audio to separate endpoints',async()=>{
   const requests=[];
   const server=createServer(async(req,res)=>{

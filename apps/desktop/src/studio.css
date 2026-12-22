@@ -1,7 +1,15 @@
+/*
+ * 工作室视觉覆盖：在 style.css 之上收紧侧栏、强化导入页唱片插画，
+ * 并补充 karaoke 填色层与校对列表选中态。
+ * 纯 CSS，不调用 window.kana。
+ */
+
+/* 覆盖主题与主区域间距 */
 :root{--ink:#4a3550;--accent:#ff6f9c;--line:#f0d7e4;--muted:#9a7f90;background:#fff8fb;color:var(--ink)}
 main{width:auto;max-width:none;margin:0}
 header{height:61px;border-color:var(--line)}
 .breadcrumb,.status,p,.help,.label,.media-name,.field-row span,.mini-label,.line-timing{color:var(--muted)}
+/* 侧栏与品牌 */
 .sidebar{padding:27px 16px 19px;background:linear-gradient(180deg,#fff,#fff4f8);color:var(--ink);border-right:1px solid var(--line);overflow:auto}
 .brand{font-size:23px;letter-spacing:-.4px;padding-left:4px;line-height:1}
 .brand small{font-size:9px;letter-spacing:1.8px;color:var(--muted);margin-top:6px}
@@ -16,6 +24,7 @@ fieldset{min-width:0;border:none;padding:0;margin:0}
 .library legend,.build-label,.sidebar-note,.nav span{font-size:11px;color:var(--muted)}
 .library select{font-size:13px;margin:9px 0;padding:10px;background:#fff5f9}
 .library div{display:flex;gap:6px}.library button{flex:1;font-size:12px;padding:7px 0}
+/* 控件焦点与导航选中 */
 button,input,select,textarea{border-color:#f0c9d8;border-radius:16px;color:var(--ink)}
 button:hover:not(:disabled){background:#fff0f6;border-color:#f3a8c2}
 button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #ffb3cc;outline-offset:2px;box-shadow:none}
@@ -33,6 +42,7 @@ h1{font-size:29px}
 .review-panel{padding:26px}.review-panel h2{margin-top:9px}
 .primary{background:linear-gradient(180deg,#ff8fb3,#ff6f9c);border-color:#ff6f9c;color:white;font-weight:700;padding:11px 19px}
 .primary:hover:not(:disabled){background:linear-gradient(180deg,#ff7aa6,#e25586);border-color:#e25586}
+/* 导入 MV 面板与唱片插画 */
 .media-panel{padding:0 0 18px;overflow:hidden}
 .media-panel>p,.media-panel>h2{padding:0 22px}
 .media-panel h2{margin-bottom:7px}.media-name{margin:0 auto 18px;font-size:13px}
@@ -49,6 +59,7 @@ h1{font-size:29px}
 .sleeve{transform:translateX(-28%) rotate(-7deg);color:#fff;background:linear-gradient(140deg,#ffb3cc,#ff6f9c 70%);display:grid;place-items:center;overflow:hidden;border-radius:18px}
 .sleeve b{font:700 clamp(60px,12vh,130px)/1 "Hiragino Maru Gothic ProN",serif;transform:translateY(-4%)}
 .sleeve span{position:absolute;bottom:7%;font-size:9px;letter-spacing:2px}
+/* 导入页右侧步骤列表 */
 .journey-list{padding:0;list-style:none;counter-reset:step 1}
 .journey-list li{position:relative;padding:0 0 24px 42px;color:var(--ink);counter-increment:step}
 .journey-list li:last-child{padding-bottom:0}
@@ -56,6 +67,7 @@ h1{font-size:29px}
 .source-box,.lyrics-input,.project-context,.ruby-preview,.input-summary{background:#fff5f9;border-color:var(--line)}
 input[type=range],.checkbox input{accent-color:var(--accent)}
 @media(max-width:850px){.library{display:flex;align-items:center;margin:0;gap:8px}.library legend{display:none}.library select{width:130px}.library button{min-width:65px}.sidebar{padding:12px}.sidebar nav{margin:0}.workspace-grid{grid-template-columns:1fr}}
+/* karaoke 填色：底层原文 + 上层金色裁剪 */
 .sing-group{display:inline-block;position:relative;white-space:pre}
 .sing-group>span:last-child{position:absolute;inset:0;color:#ffd950;text-shadow:none}
 .review-line-list button.selected{background:#ffe4ef;border-color:var(--accent)}

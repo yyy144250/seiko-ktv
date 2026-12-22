@@ -1,4 +1,54 @@
-"""Assemble a relocatable, ad-hoc signed seiko.app. Optional Developer ID signing."""
+"""Assemble a relocatable, ad-hoc signed seiko.app. Optional Developer ID signing.
+
+命令：`python scripts/package_desktop.py [--output PATH] [--identity ID] [--notary-profile NAME] [--dmg] [--release]`
+
+调用方：打包流水线与开发者。必须在 macOS 上运行；Windows 请用 `scripts/package_windows.py`。
+Electron 运行时不调用本脚本。前置步骤是 `scripts/build_engine.py --desktop`，
+可选再用 `scripts/audit_bundle.py dist/seiko-worker` 做静态检查。
+
+输入：已构建且通过 `verify_worker` 的 `dist/seiko-worker/`、`apps/desktop` 源码、
+macOS 图标、可选签名身份与公证 profile。`--output` 指向的 `.app` 必须尚不存在。
+输出：可搬迁的 `seiko.app`、ZIP；`--dmg` 时另有 DMG。`--release` 时再写
+`release.json` 与 `SHA256SUMS.txt`。stdout 打印产物路径 JSON。
+
+网络：`npm run build` 使用本地已安装的 node_modules。公证（`--notary-profile`）
+需要访问 Apple 公证服务。默认 ad-hoc 签名不访问 Apple。
+
+Electron 应用组装（给未接触过 Electron 的读者）：
+Electron 应用 = Chromium 外壳 + Node 主进程 + 网页 UI。本仓库不用 electron-builder
+一键打包，而是手工组装 macOS 的 `.app` 目录：
+1. 复制 `node_modules/electron/dist/Electron.app` 作为骨架（含 Electron 可执行文件和框架）。
+2. 把业务代码 `electron/`、`shared/`、`ui/` 放进 `Contents/Resources/app/`，
+   并写一份精简的 `package.json`（只保留 name/version/type/main）。
+3. 把 PyInstaller onedir 的整个 `seiko-worker/` 放进 `Contents/Resources/seiko-worker/`。
+   worker 不能放进 asar：asar 是 Electron 的只读归档，里面的原生可执行文件不好直接跑。
+4. 改 `Info.plist`：可执行文件改名为 `seiko`，换 bundle id、版本、图标。
+5. 写 `Contents/Resources/build.json`，记录版本、commit、签名类型和 worker manifest。
+
+签名：
+- 默认 `--identity -` 是 ad-hoc 签名：本机可以跑，但不是 Developer ID，也未公证。
+- 传入真实 Developer ID 时加上 hardened runtime、timestamp 和 entitlements。
+- `--deep` 会签嵌套代码；签完再用 `codesign --verify --deep --strict` 复查。
+- 公证：把 ZIP 交给 `notarytool`，通过后 `stapler staple` 把票据钉到 `.app` 上，再重新打 ZIP。
+  DMG 若公证，需先签 DMG 再提交。
+
+DMG / ZIP：
+- ZIP 用 `ditto -c -k --keepParent`，保留 `.app` 这一层目录，方便解压后直接看到应用。
+- DMG 用 `hdiutil create ... -format UDZO` 做压缩磁盘映像，适合发给用户拖拽安装。
+
+release checksums：
+`--release` 要求干净的 git 工作区，产物文件名带版本和 `macos-arm64`。
+`release.json` 记录每个资产的字节数和 sha256；`SHA256SUMS.txt` 再列出资产和
+`release.json` 自身的摘要，供 `publish_release.py` 上传前复核。
+
+为什么必须在 macOS 上打这个包：`.app` 结构、`codesign`、`ditto`、`hdiutil`、公证工具
+都是 macOS 专有。Windows 的 Electron 布局是扁平目录 + `seiko.exe`，见 `package_windows.py`。
+
+Python 语法（本文件首次说明）：
+- `plistlib`：读写 macOS 的 Info.plist（二进制或 XML 属性列表）。
+- `subprocess.run(..., check=True)`：跑外部命令，非零退出码则抛错。
+- `shutil.copytree(..., symlinks=True)`：复制目录并保留符号链接（Electron 框架里有链接）。
+"""
 import argparse
 import json
 import plistlib
@@ -49,6 +99,7 @@ def main():
         if file and file.exists():raise SystemExit(f'Output already exists: {file}')
     desktop=ROOT/'apps/desktop'
     subprocess.run(['npm','run','build'],cwd=desktop,check=True)
+    # Electron.app 是模板骨架；后面会改名、换图标、塞进业务代码和 worker。
     shutil.copytree(desktop/'node_modules/electron/dist/Electron.app',args.output,symlinks=True)
     contents=args.output/'Contents';resources=contents/'Resources';app=resources/'app'
     app.mkdir()
@@ -68,6 +119,8 @@ def main():
     (resources/'build.json').write_text(json.dumps(build,indent=2)+'\n')
     # Keep package.name for model-key compatibility; display/bundle identity is
     # separate and new packaged data lives under Application Support/seiko.
+    # 补充：package.json 的 name 仍来自开发态配置，避免模型缓存键跟着显示名一起变。
+    # 用户看见的应用名由 Info.plist 的 CFBundleDisplayName 决定。
     sign=['codesign','--force','--deep','--sign',args.identity]
     if args.identity!='-':sign+=['--options','runtime','--timestamp','--entitlements',str(ROOT/'resources/macos/entitlements.plist')]
     subprocess.run([*sign,str(args.output)],check=True)

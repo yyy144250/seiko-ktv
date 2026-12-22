@@ -1,3 +1,8 @@
+/**
+ * `waveform.mjs` 的 TypeScript 声明：波形峰值、视口、字幕块拖动。
+ * 本文件不调用 `window.kana`。
+ */
+
 export const MIN_CUE_US: number;
 export const MIN_WINDOW_US: number;
 export const DEFAULT_WINDOW_US: number;

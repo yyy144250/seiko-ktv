@@ -1,4 +1,26 @@
-"""List or explicitly install the allowlisted local processing models."""
+"""List or explicitly install the allowlisted local processing models.
+
+命令：`python scripts/manage_models.py list`
+      `python scripts/manage_models.py install --model <id>`
+打包后：`seiko-worker manage_models.py ...`
+
+调用方：Electron 模型面板（`main.mjs` 的 `models:list` / 安装）。
+开发者也可以在终端列出或安装允许名单内的模型。
+
+输入：动作 `list` 或 `install`；install 时 `--model` 必须是公开 ASR 模型或分离模型 ID。
+模型根目录：`$KANA_MODEL_DIR`，否则 `.local/models`。
+输出：stdout JSON，含每个模型的 id/安装状态，以及目录总字节数。
+
+网络：`list` 不需要。`install` 需要，用于下载权重和分离模型元数据。
+Electron 仅在 install 时把 `allowNetwork` 设为 true（从而 `HF_HUB_OFFLINE=0`）。
+
+allowlist 在这里指「只能安装目录里登记过的模型」，不能把任意 Hugging Face 仓库名传进来。
+
+Python 语法（本文件首次说明）：
+- `choices=['list','install']`：参数只能是这两个字符串之一。
+- `rglob('*')`：递归列出目录下所有路径。
+- `sum(... for p in ...)`：生成器表达式，边遍历边累加，不必先做成列表。
+"""
 import argparse
 import json
 import os

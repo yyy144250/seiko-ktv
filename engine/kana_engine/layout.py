@@ -1,3 +1,20 @@
+"""把已校验工程排成字幕布局，并生成对应的 ASS 脚本。
+
+Electron 通过 `python-runner.mjs` 启动 `scripts/export_review.py`：先
+`build_layout` 确认能排下，再 `export_video`。`kana_engine.cli` 的
+`layout` / `export` 子命令以及 `kana_engine.media.export_video` 也会调用
+本模块。
+
+给 Go/Node 读者的概念：
+- `with AssRenderer(...) as renderer:`：with-block 进入时构造渲染器，离开
+  时调用 `close()` 释放 libass，即使中途抛异常也会执行。
+- `lambda row, width=s["canvasWidth"], gap=gap: ...`：闭包。默认参数在
+  定义时绑定当前值，避免循环里所有 lambda 都读到最后一次的变量。
+- `next(windows)`：从迭代器取出下一个填色窗口；`fill_windows` 返回的是
+  迭代器而不是列表。
+- 工程时间是微秒（µs）；写入 ASS 前会量化成厘秒（cs，1 cs = 10 ms）。
+"""
+
 import json
 from pathlib import Path
 
@@ -8,7 +25,9 @@ from .errors import EngineError
 from .project import quantized_range, resolve_asset, validate
 
 
+# 日文禁则：这些字符不能出现在行首（句读、闭括号、小假名、长音等）。
 NO_START = set("、。，．？！：；）］｝〉》」』】〕ぁぃぅぇぉっゃゅょァィゥェォッャュョー々")
+# 这些开括号不能留在行尾。
 NO_END = set("（［｛〈《「『【〔")
 COUNTDOWN_DOTS = 4
 COUNTDOWN_MIN_GAP_US = 2_000_000
@@ -18,6 +37,16 @@ SUNG_COLOR = "#FFD950FF"
 
 
 def groups(line, mode):
+    """把一行歌词切成排版单元：有读音的区间合成一组，其余按 grapheme。
+
+    输入：
+    - line：工程中的一行，含 `surface` 和 `readings`。
+    - mode：`"parentheses"` 时把读音写成 `漢字（かんじ）` 并入正文；
+      其它值（通常是 ruby）则正文与读音分开。
+    输出：列表，元素为 `(base_text, reading_or_None)`。换行符会作为单独
+    单元出现，供 `wrap_units` 强制断行。
+    失败：本函数假定 readings 已通过 `validate`；非法区间不在这里检查。
+    """
     by_start = {r["start"]: r for r in line["readings"]}
     text, position, result = line["surface"], 0, []
     while position < len(text):
@@ -33,16 +62,44 @@ def groups(line, mode):
 
 
 def fill_windows(start, end, count):
-    """Estimate equal time for each grapheme or ruby group, in ASS centiseconds."""
+    """Estimate equal time for each grapheme or ruby group, in ASS centiseconds.
+
+    把 [start, end) 均分成 count 段，作为每个 grapheme / ruby 组的卡拉 OK
+    填色窗口。时间为 ASS 厘秒。
+
+    输入：
+    - start / end：开唱与句末，单位厘秒。
+    - count：单元个数，须为正。
+    输出：迭代器，依次给出 `(onset, finish)` 厘秒对。用整数除法，最后一段
+    吃掉余数，因此各段长度最多差 1 厘秒。
+    失败：count 为 0 时会在调用方 `sum(map(len, item["rows"]))` 处出问题；
+    本函数不单独校验。
+    """
     points = [start + (end-start)*i//count for i in range(count+1)]
     return iter(zip(points, points[1:]))
 
 
 def row_width(items, gap):
+    """计算一行排版单元的总宽度（像素），含单元间距。
+
+    输入：items 为带 `width` 的单元列表；gap 为单元间距像素。
+    输出：宽度浮点数。空行宽度为 0。
+    失败：无。
+    """
     return sum(i["width"] for i in items) + max(0, len(items)-1)*gap
 
 
 def wrap_units(units, available, gap):
+    """按可用宽度把单元折成多行，并遵守日文禁则。
+
+    输入：
+    - units：单元 dict 列表；`None` 表示歌词中的显式换行。
+    - available：一行可用宽度（像素）。
+    - gap：单元间距（像素）。
+    输出：行列表，每行是单元 dict 的列表。
+    失败：无法在不违反禁则的情况下折行，或禁则组本身超宽时抛
+    `EngineError("LAYOUT_OVERFLOW", ...)`。
+    """
     rows, row = [], []
     for unit in units:
         if unit is None:
@@ -50,6 +107,8 @@ def wrap_units(units, available, gap):
             continue
         if row and row_width(row + [unit], gap) > available:
             carry = []
+            # 若新行将以禁则行首字符开始，或当前行以开括号结束，就把末尾
+            # 单元挪到下一行，直到边界合法或当前行被掏空。
             while row and (unit["text"][0] in NO_START or row[-1]["text"][-1] in NO_END):
                 carry.insert(0, row.pop())
                 if carry[0]["text"][0] not in NO_START and (not row or row[-1]["text"][-1] not in NO_END): break
@@ -64,6 +123,13 @@ def wrap_units(units, available, gap):
 
 
 def measure_rows(rows, style):
+    """根据 libass 墨迹盒计算每行正文/ruby 的高度和垂直原点。
+
+    输入：rows 为已测量单元的行；style 含 `rubyGapPx` / `lineGapPx`。
+    输出：`(sizes, total_h)`。sizes 每项为
+    `(base_h, ruby_h, base_top, ruby_top)`，单位像素；total_h 为整块高度。
+    失败：无。空 ruby 时 ruby 高度为 0。
+    """
     sizes = []
     for row in rows:
         base_top = min(u["base"][1] for u in row)
@@ -76,10 +142,26 @@ def measure_rows(rows, style):
 
 
 def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, visible_end, line_end):
+    """把各行单元放到画布坐标，并生成对应的 ASS Dialogue 事件。
+
+    输入：
+    - rows / sizes：折行结果与 `measure_rows` 的尺寸。
+    - style：字体、颜色、间距。
+    - gap：单元间距像素。
+    - x_for_row：函数，输入一行，返回该行左边缘 x。
+    - y：本块顶部 y。
+    - windows：`fill_windows` 迭代器，或 `None`（静态字幕）。
+    - visible_start / visible_end / line_end：均为 ASS 厘秒。visible_* 是
+      含 lead-in / 成对显示的可见窗口；line_end 是本句 Cue 量化后的结束。
+    输出：`(runs, script)`。runs 写入 layout.json；script 为 ASS 事件文本。
+    卡拉 OK 时 run 可带 `fillCs: [onset, finish]`（厘秒）。
+    失败：无。测量失败已在更早阶段抛出。
+    """
     runs, script = [], ""
     for row, (base_h, ruby_h, base_top, ruby_top) in zip(rows, sizes):
         x = x_for_row(row)
         for unit in row:
+            # 无 windows 时整句静态显示；有 windows 时按单元依次取填色区间。
             onset, finish = next(windows) if windows else (line_end, line_end)
             for kind, text, metrics, size, origin_y, tint in [
                 ("body", unit["text"], unit["base"], style["fontSizePx"], y + ruby_h + (style["rubyGapPx"] if ruby_h else 0)-base_top, style["textColor"]),
@@ -88,11 +170,18 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
                 if not text: continue
                 dx, dy, width, height = metrics
                 left = x + (unit["width"] - width)/2
+                # measure() 返回相对 \\pos 的墨迹偏移；ASS 的 pos 要减去 dx，
+                # 这样墨迹左缘才落在排版算出的 left。
                 run = {"kind": kind, "text": text, "x": left - dx, "y": origin_y, "size": size, "bounds": [left, origin_y+dy, width, height]}
                 runs.append(run)
                 if windows is None:
                     script += event(text, run["x"], run["y"], size, visible_start, visible_end, tint)
                 else:
+                    # 卡拉 OK 填色窗口：
+                    # 1) visible_start → onset：未唱，用正文/ruby 原色；
+                    # 2) onset → line_end：\\kf 从原色扫到已唱色，时长为
+                    #    max(1, finish-onset) 厘秒；
+                    # 3) line_end → visible_end：整段保持已唱色 SUNG_COLOR。
                     if onset > visible_start:
                         script += event(text, run["x"], run["y"], size, visible_start, onset, tint)
                     if onset < line_end:
@@ -106,16 +195,39 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
 
 
 def line_gap_us(previous_end_us, vocal_start_us):
+    """上一句结束到本句开唱的间隙，单位微秒。
+
+    输入：previous_end_us、vocal_start_us，均为微秒。
+    输出：差值（可为负，若时间重叠）。
+    失败：无。
+    """
     return vocal_start_us - previous_end_us
 
 
 def starts_section(index, line, previous_end_us, vocal_start_us):
+    """判断本句是否开启新段落，从而打断 pair 布局并允许倒计时。
+
+    输入：
+    - index：歌词 `order`。第一句（<=0）不算新段落起点。
+    - line：含可选 `paragraphBreakBefore`。
+    - previous_end_us / vocal_start_us：微秒。
+    输出：显式段落标记，或间隙 ≥ `COUNTDOWN_SECTION_GAP_US`（4 秒）时为真。
+    失败：无。
+    """
     if index <= 0:
         return False
     return bool(line.get("paragraphBreakBefore")) or line_gap_us(previous_end_us, vocal_start_us) >= COUNTDOWN_SECTION_GAP_US
 
 
 def countdown_plan(index, line, previous_end_us, vocal_start_us):
+    """决定本句开唱前是否显示倒计时圆点，以及显示几颗。
+
+    输入：同 `starts_section`，时间单位微秒。
+    输出：`None` 表示不显示；否则
+    `{"startUs", "endUs", "dots"}`，时间为微秒。间隙至少 2 秒；非第一句
+    还必须是段落起点。点数为 `min(4, gap // 1秒)`。
+    失败：无。
+    """
     gap = line_gap_us(previous_end_us, vocal_start_us)
     if gap < COUNTDOWN_MIN_GAP_US:
         return None
@@ -128,11 +240,23 @@ def countdown_plan(index, line, previous_end_us, vocal_start_us):
 
 
 def append_countdown(script, plan, x, y, radius, gap, style):
+    """把倒计时圆点画进 ASS：剩余点数随时间减少。
+
+    输入：
+    - script：已有 ASS 文本。
+    - plan：`countdown_plan` 的返回值，时间为微秒。
+    - x / y：第一颗圆点左上角，像素。
+    - radius / gap：圆点半径与间距，像素。
+    - style：取 `textColor` / `outlineColor` / `outlinePx`。
+    输出：追加了 drawing 事件的 ASS 文本。时间先量化成厘秒。
+    失败：无。某段 `t1 <= t0` 时跳过该段。
+    """
     start = (plan["startUs"] + 5000) // 10000
     end = max(start + 1, (plan["endUs"] + 5000) // 10000)
     span = end - start
     dots = plan["dots"]
     path = circle_path(radius)
+    # 例如 4 点：先同时亮 4 颗，再 3、2、1。每段时长约为 span/dots 厘秒。
     for remaining in range(dots, 0, -1):
         t0 = start + (dots - remaining) * span // dots
         t1 = end if remaining == 1 else start + (dots - remaining + 1) * span // dots
@@ -145,11 +269,26 @@ def append_countdown(script, plan, x, y, radius, gap, style):
 
 
 def build_layout(project_path, *, vocal_starts=None):
+    """校验工程、测量字形、排版，并生成 layout 字典与 ASS 脚本。
+
+    输入：
+    - project_path：工程 JSON 路径。
+    - vocal_starts：可选，`lineId -> 开唱微秒`。传入后按卡拉 OK 填色，
+      并用开唱时间计算倒计时；不传则用 Cue 的 `startUs`，字幕静态显示。
+    输出：三元组 `(layout, script, font)`。
+    - layout：含画布尺寸、每句 runs（像素坐标）、countdowns。Cue 时间仍为
+      微秒；runs 里的 `fillCs` 为厘秒。
+    - script：完整 ASS 文本。
+    - font：字体文件 `pathlib.Path`。
+    失败：校验失败、字体不是捆绑的 Noto Sans CJK JP、布局模式非法、
+    单组过宽、超过 `maxLines`、超出安全区、成对窗口为空时抛 `EngineError`。
+    """
     project_path = Path(project_path)
     project = validate(json.loads(project_path.read_text()), for_export=True)
     s = project["style"]
     font = resolve_asset(project_path, next(a for a in project["assets"] if a["id"] == s["fontAssetId"]))
     # First spike locks one known font. Additional font families need metadata support.
+    # S0 锁定捆绑字体的 SHA-256，避免测量结果与烧录字形不一致。
     if next(a["sha256"] for a in project["assets"] if a["id"] == s["fontAssetId"]) != "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5":
         raise EngineError("FONT_UNSUPPORTED", "S0 requires the bundled Noto Sans CJK JP font")
     family = "Noto Sans CJK JP"
@@ -166,6 +305,7 @@ def build_layout(project_path, *, vocal_starts=None):
         pair_drop = s["fontSizePx"] * 0.72
         full_available = s["canvasWidth"] - 2 * s["safeMarginXPx"]
         # Pair lines sit on different rows, so each line may use the full safe width.
+        # pair 模式左右句不在同一行，因此每句都可以用满安全宽度。
         available = full_available
         if available <= 0:
             raise EngineError("LAYOUT_OVERFLOW", "Subtitle margins leave no usable canvas")
@@ -175,6 +315,7 @@ def build_layout(project_path, *, vocal_starts=None):
             for base, ruby in groups(lines[cue["lineId"]], s["mode"]):
                 if base == "\n":
                     units.append(None); continue
+                # libass 测量：返回 (dx, dy, width, height)，含描边墨迹。
                 base_metrics = renderer.measure(base, s["fontSizePx"], s["outlinePx"])
                 ruby_metrics = renderer.measure(ruby, s["rubySizePx"], s["outlinePx"]) if ruby else None
                 width = max(base_metrics[2], ruby_metrics[2] if ruby_metrics else 0)
@@ -197,6 +338,8 @@ def build_layout(project_path, *, vocal_starts=None):
                 item.update(x=None, y=y, side="center", visible_start=item["cue"]["startUs"], visible_end=item["cue"]["endUs"])
                 placed.append(item)
         else:
+            # pair 布局：默认相邻两句成对。左句靠左、位置偏上；右句靠右、贴底。
+            # 若下一句开启新段落，或 pairWithNext 为 False，则本句单独居中。
             index = 0
             while index < len(prepared):
                 left = prepared[index]
@@ -211,6 +354,7 @@ def build_layout(project_path, *, vocal_starts=None):
                 group_end = index + 2 if right else index + 1
                 visible_start = left["cue"]["startUs"]
                 visible_end = (right or left)["cue"]["endUs"]
+                # 成对窗口不能侵入下一组的开始，否则两组字幕会叠在一起。
                 if group_end < len(prepared):
                     visible_end = min(visible_end, prepared[group_end]["cue"]["startUs"])
                 if visible_end <= visible_start:
@@ -244,6 +388,8 @@ def build_layout(project_path, *, vocal_starts=None):
         for item in prepared:
             vocal_end_by_index[line_order[item["cue"]["lineId"]]] = item["cue"]["endUs"]
         # Lyrics must already be on screen while the count-in dots are showing.
+        # 倒计时期间歌词必须已经在屏幕上，因此 appear 取 Cue 开始与倒计时
+        # 开始的较早者。
         appear_by_index = {}
         previous_vocal_end = 0
         for item in prepared:
@@ -275,6 +421,8 @@ def build_layout(project_path, *, vocal_starts=None):
             visible_end = max(visible_start + 1, (item["visible_end"] + 5000) // 10000)
             windows = None
             if vocal_starts is not None:
+                # 填色从开唱厘秒开始，且不得早于 Cue 量化起点；若开唱已不早于
+                # 句末，则退回静态显示。
                 vocal = max(start, (vocal_starts[cue["lineId"]] + 5000)//10000)
                 if vocal < end:
                     windows = fill_windows(vocal, end, sum(map(len, item["rows"])))
@@ -293,6 +441,7 @@ def build_layout(project_path, *, vocal_starts=None):
                 plan = countdown_plan(index, item["line"], previous_end_us, vocal_us)
                 if plan:
                     # Keep the dots on their own row above the lyric block.
+                    # 圆点单独占歌词块上方一行；若几乎顶到安全区，则再贴近字幕。
                     block_top = min(other["y"] for other in placed if other["visible_start"] == item["visible_start"] and other["visible_end"] == item["visible_end"])
                     dot_y = block_top - radius * 2 - max(14, s["rubySizePx"] * 0.55)
                     if dot_y < s["safeMarginYPx"] * 0.35:

@@ -1,4 +1,23 @@
-"""Build an editable project from local OCR; optional review edits are explicit."""
+"""Build an editable project from local OCR; optional review edits are explicit.
+
+命令：`python scripts/import_screen_lyrics.py <video> <ocr.json> <instrumental> <output_dir> [--corrections JSON] [--step SEC] [--bottom-margin N]`
+
+调用方：开发者 / S0 实验流水线。把画面 OCR 结果收成可编辑项目。
+Electron 当前生成流程不调用本脚本；它也不在打包 worker 的 allowlist 里。
+
+输入：视频、OCR JSON、伴奏；可选 corrections JSON（按行 id 覆盖正文或读音）。
+`--step` 是 OCR 采样间隔（秒），用于把相邻帧收成一句。
+输出目录必须尚不存在。写出 `project.json`、`lyrics.txt`、`ocr-candidates.json`、`lyrics.srt`。
+时间来自画面出现/消失，不是音频对齐；`userConfirmed` 为 False。
+
+网络：不需要。
+
+注意：agent 看图改过的字或读音仍标记为 draft，不能当成用户已确认。
+
+Python 语法（本文件首次说明）：
+- 一行里用分号写多条语句（如多个 `add_argument`）：合法，但可读性较差；此处保持原样不改行为。
+- `corrections.get(record["id"], {})`：没有该行的修订时用空 dict，后续 `.get` 都安全。
+"""
 import argparse
 import json
 from datetime import datetime, timezone

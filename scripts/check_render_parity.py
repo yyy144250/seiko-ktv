@@ -1,4 +1,22 @@
-"""Compare the actual libass bounding masks with FFmpeg's exported pixels."""
+"""Compare the actual libass bounding masks with FFmpeg's exported pixels.
+
+命令：`python scripts/check_render_parity.py <subtitles.ass> <layout.json>`
+
+调用方：开发者做渲染一致性验收。Electron 与打包流水线都不调用本脚本。
+
+输入：ASS 字幕文件，以及含 width/height/cues 的 layout JSON。
+输出：stdout JSON 数组，每条 cue 含采样时刻、文字掩码 IoU、直接渲染与 FFmpeg 导出的外接矩形。
+任一 cue 的 IoU 低于 0.98 则断言失败。
+
+网络：不需要。一侧用引擎的 `AssRenderer` 直接栅格化，另一侧让 ffmpeg 的 `ass` 滤镜烧字幕，
+再比较「有字的像素」是否重合。IoU 是交并比：重叠面积 / 并集面积，1 表示完全一致。
+
+Python 语法（本文件首次说明）：
+- `with A() as a, B() as b:`：同时进入两个上下文管理器，离开时自动释放渲染器和临时目录。
+- `tempfile.TemporaryDirectory()`：创建临时目录，`with` 结束时删除。
+- `bitmap.astype(float)/255`：把 0–255 的掩码变成 0–1 的透明度。
+- `rgba>>24`：按位右移取出颜色通道（libass 把 RGBA 打包在一个整数里）。
+"""
 import argparse
 import json
 import tempfile

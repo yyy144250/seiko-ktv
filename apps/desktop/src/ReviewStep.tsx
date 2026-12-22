@@ -1,3 +1,14 @@
+/**
+ * 校对页与导出页。校对页播放 MV、编辑逐句正文/时间/注音，并预览 karaoke 填色、
+ * 左右双句 pair layout 和倒计时圆点。
+ *
+ * 本文件不直接调用 `window.kana` 的保存/导出接口；这些由父组件 `App` 通过
+ * `onSave`/`onExport`/`onRefine` 完成。导出页只读 `window.kana?.fileManager`
+ * 显示本机文件管理器名称。媒体 URL 来自 `kana.reviewMedia`。
+ *
+ * React：大量 `useState` 保存选中句、播放位置、试听音轨、撤销栈和注音选区；
+ * `useEffect` 同步 video/audio、循环本句、键盘快捷键和画面加载超时。
+ */
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {GeneratedLine,Review,ReviewLine,ReviewMedia} from './types';
 import {displayRanges,leadInMs} from '../shared/timing.mjs';
@@ -5,6 +16,7 @@ import {countdownEligible,countdownOn,countdownState,karaokeOn,pairGroups,pairsW
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {WaveformTimeline} from './WaveformTimeline';
 
+/** 导出页用的画面样式摘要。 */
 function styleSummary(review:Review) {
   return [
     stageLayout(review)==='pair'?'左右双句':'单句居中',
@@ -15,6 +27,10 @@ function styleSummary(review:Review) {
   ].join(' · ');
 }
 
+/**
+ * karaoke 填色：把一句拆成注音组，再按播放进度从左到右裁剪高亮层。
+ * `clipPath` 的 remaining 是尚未唱到的右侧百分比。
+ */
 function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];position:number}) {
   const start=line.startUs??0, duration=Math.max(1,(line.endUs??0)-start);
   const progress=Math.max(0,Math.min(1,(position*1e6-start)/duration));
@@ -39,6 +55,7 @@ function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];p
   })}</>;
 }
 
+/** 画面设置条：pair/single、注音样式、karaoke、倒计时、提前量、试听音轨和音量。 */
 function StageControl({review,disabled,onChange,listen,media,volume,muted,position,onListen,onVolume,onMuted}:{
   review:Review;disabled:boolean;onChange:(review:Review)=>void;
   listen:'original'|'instrumental'|'vocals';media:ReviewMedia|null;volume:number;muted:boolean;position:number;
@@ -73,12 +90,17 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
     <p className="help">左右双句时左边是上一句、右边偏下一句。倒计时单独占一行，出现时歌词已经在画面上，方便提前准备。圆点只出现在第一句，以及新段落或较长间奏后的第一句。</p>
   </section>;
 }
+/** 一行字幕：正在唱且开启 karaoke 时走填色，唱完后加 `sung-line`。 */
 function LineView({line,mode,karaoke,position}:{line:ReviewLine;mode:Review['mode'];karaoke:boolean;position:number}) {
   const now=position*1e6;
   if(karaoke&&line.startUs!==null&&line.endUs!==null&&now>=line.startUs&&now<line.endUs)return <SingingLine line={line} mode={mode} position={position}/>;
   const sung=karaoke&&line.endUs!==null&&now>=line.endUs;
   return <span className={sung?'sung-line':undefined}><LyricRuby line={line} mode={mode}/></span>;
 }
+/**
+ * 视频上的字幕层。按 pair layout 决定左右两句或单句；倒计时圆点单独一行，
+ * 出现时对应歌词已经显示。
+ */
 function StagePreview({review,lines,ranges,position}:{review:Review;lines:ReviewLine[];ranges:{startUs:number|null;endUs:number|null}[];position:number}) {
   const layout=stageLayout(review), now=position*1e6;
   const countdown=countdownOn(review);
@@ -98,8 +120,13 @@ function StagePreview({review,lines,ranges,position}:{review:Review;lines:Review
     </>:single&&<LineView line={single} mode={review.mode} karaoke={karaokeOn(review)} position={position}/>}
   </div>;
 }
+/** 微秒转秒的展示文案；未设置时返回「未设置」。 */
 function seconds(us:number|null) {return us===null?'未设置':`${(us/1e6).toFixed(2)} 秒`;}
 
+/**
+ * 逐句检查时间：缺时间、越界、起止颠倒、与前一句重叠（含 ASS 百分秒精度）。
+ * 返回与 `review.lines` 等长的问题文案，空字符串表示通过。
+ */
 export function timeIssues(review:Review,duration:number) {
   let last=0,assLast=0;
   return review.lines.map(l=>{
@@ -109,6 +136,7 @@ export function timeIssues(review:Review,duration:number) {
     last=Math.max(last,l.endUs);assLast=Math.max(assLast,b);return issue;
   });
 }
+/** 按 `ruby` 或括号模式渲染一行注音。`start`/`end` 是码点下标。 */
 export function LyricRuby({line,mode}:{line:ReviewLine;mode:Review['mode']}) {
   const chars=Array.from(line.surface),parts=[];let cursor=0;
   for(const r of line.readings){
@@ -119,6 +147,10 @@ export function LyricRuby({line,mode}:{line:ReviewLine;mode:Review['mode']}) {
   }
   parts.push(chars.slice(cursor).join(''));return <span lang="ja">{parts}</span>;
 }
+/**
+ * 校对主界面。`dirty` 表示本地 Review 与已保存快照不一致。
+ * 编辑会把 `confirmed` 清掉，除非补丁显式带上 confirmed。
+ */
 export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,onSave,onContinue,onRefine}: {
   generated?:GeneratedLine[];review:Review;media:ReviewMedia|null;duration:number;busy:boolean;dirty:boolean;
   onChange:(review:Review)=>void;onSave:()=>void;onContinue:()=>void;
@@ -140,9 +172,13 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
     l.timing?.issues?.includes('long-line-review')?'演唱超过 20 秒':''])),[generated]);
   const audible=listen==='original'?undefined:media?.[listen];
   const ranges=displayRanges(review.lines,review.leadInMs);
+  /** 更新当前句。默认把 confirmed 清为 false，除非补丁显式指定。 */
   function updateLine(patch:Partial<ReviewLine>){onChange({...review,lines:review.lines.map((l,i)=>i===index?{...l,...patch,confirmed:patch.confirmed??false}:l)});}
+  /** 同时跳转视频和试听音轨。 */
   function seek(seconds:number){if(video.current)video.current.currentTime=Math.max(0,Math.min(seconds,duration/1e6));if(audio.current)audio.current.currentTime=Math.max(0,seconds);}
+  /** 选中一句；`jump` 为真时跳到该句显示起点。 */
   function select(index:number,jump=true){setSelected(index);setSpan(null);setReading('');setCursor(0);setLoop(false);setEditError('');if(!jump)return;const start=ranges[index].startUs;if(start!==null&&start>=0)seek(start/1e6);}
+  /** 试听音轨与视频偏差超过 0.15 秒时对齐。 */
   function sync(){const v=video.current,a=audio.current;if(!v||!a||!audible||a.readyState<1)return;if(Math.abs(a.currentTime-v.currentTime)>.15)a.currentTime=v.currentTime;}
   async function play(){if(!video.current)return;try{await video.current.play();}catch{setPlayError('无法播放该视频，请检查文件是否仍存在或编码是否受支持');}}
   function playAudio(){if(audible&&audio.current){sync();audio.current.play().catch(()=>setPlayError('音轨播放失败，请重新选择音轨'));}}
@@ -153,6 +189,7 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
     const timer=setTimeout(()=>setPlayError('视频画面加载超时。请尝试播放；若仍无画面，请确认素材可正常打开。'),15000);
     return()=>clearTimeout(timer);
   },[frameReady,media?.video]);
+  // 播放中每 50ms 同步位置；循环本句时到达结束时间就跳回显示起点。
   useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();setPosition(v.currentTime);
     if(loop&&ranges[index]?.startUs!==null&&line?.endUs!==null&&line&&v.currentTime>=line.endUs!/1e6)seek(ranges[index].startUs!/1e6);
   },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible]);
@@ -166,11 +203,17 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
   },[audible]);
   useEffect(()=>{const v=video.current,a=audio.current;return()=>{v?.pause();a?.pause();};},[]);
   const [undo,setUndo]=useState<Review[]>([]);
+  /** 校对编辑：先把当前 Review 深拷贝进撤销栈（最多 30 步），再改当前句。 */
   function edit(patch:Partial<ReviewLine>){setUndo(current=>[...current.slice(-29),structuredClone(review)]);updateLine(patch);}
+  /** 波形拖动开始时压入撤销栈，拖动过程中不再重复压栈。 */
   function beginTimingDrag(){setUndo(current=>[...current.slice(-29),structuredClone(review)]);}
+  /** 波形拖动中实时改某句起止，并取消该句确认。 */
   function dragLineTimes(lineIndex:number,startUs:number,endUs:number){onChange({...review,lines:review.lines.map((l,i)=>i===lineIndex?{...l,startUs,endUs,confirmed:false}:l)});}
+  /** 拆句/合并/删除。失败时把错误显示在检查器里。 */
   function structural(operation:()=>Review){try{const next=operation();setUndo(current=>[...current.slice(-29),structuredClone(review)]);onChange(next);setSelected(Math.min(index,Math.max(0,next.lines.length-1)));setLoop(false);setSpan(null);setCursor(0);setEditError('');}catch(e){setEditError((e as Error).message);}}
+  /** 撤销时保留当前 revision，避免和已保存快照的乐观锁错位。 */
   function undoEdit(){const previous=undo.at(-1);if(!previous)return;onChange({...previous,revision:review.revision});setSelected(Math.min(index,Math.max(0,previous.lines.length-1)));setUndo(undo.slice(0,-1));setLoop(false);}
+  // 快捷键：空格播放、I/O 打点、上下切句。输入框内不拦截。
   useEffect(()=>{
     function keydown(e:KeyboardEvent){
       if(!line||busy||e.repeat||e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
@@ -248,6 +291,10 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
   </>;
 }
 
+/**
+ * 导出页：确认画面样式、选择输出音轨、允许未确认句后导出。
+ * `review` 变化时重置「允许未确认」勾选。
+ */
 export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasInstrumental,onChange,onSave,onExport,onReveal,onBack}: {
   review:Review;duration:number;busy:boolean;dirty:boolean;progress:string;lastExport?:{name:string;generationId:string;revision:number}|null;
   hasInstrumental:boolean;

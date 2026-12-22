@@ -1,3 +1,9 @@
+/*
+ * 项目库页面样式：顶栏位置切换、文件夹网格、歌曲卡片、命名对话框。
+ * 纯 CSS，不调用 window.kana。侧栏里的 .library 规则在 studio.css。
+ */
+
+/* 项目库顶栏 */
 .catalog header{background:#fff9fc;height:84px;padding:0 5%;color:var(--ink);border-bottom:1px solid var(--line)}
 .catalog .brand{padding:0}
 .location,.collection-title,.name-layer form>div{display:flex;align-items:center;gap:12px}
@@ -7,12 +13,14 @@
 .location details>div{position:absolute;top:45px;right:0;width:335px;z-index:2;font-size:14px;overflow-wrap:anywhere}
 .location p,.name-layer p{font-size:12px;margin:10px 0 16px}
 .location button+button{margin-left:8px}
+/* 项目集合标题与搜索 */
 .collection{width:90%;margin:44px auto;max-width:1440px}
 .collection-title{margin-bottom:26px}
 .collection-title h1{margin:0 auto 0 0}
 .collection-title small{font-size:16px;font-weight:400;color:#c08aa0}
 .collection-title input{width:230px}
 .folder-path{margin:-10px 0 18px;color:var(--muted);font-size:13px}
+/* 文件夹卡片网格 */
 .folder-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;margin-bottom:22px}
 .folder-card{background:white;border:1px solid #f4d5e3;border-radius:20px;overflow:hidden}
 .open-folder{width:100%;padding:18px;border:0;text-align:left;border-radius:0;background:linear-gradient(135deg,#fff7fb,#ffeaf3)}
@@ -22,6 +30,7 @@
 .folder-card fieldset button{flex:auto;border:none;font-size:12px;padding:9px 5px;border-radius:12px}
 .folder-card fieldset button:last-child{color:var(--accent)}
 .name-layer select{display:block;width:100%;margin-top:10px}
+/* 歌曲卡片网格与封面色调 */
 .song-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:22px}
 .song-grid article{min-width:0;background:white;overflow:hidden;border:1px solid #f4d5e3;border-radius:24px;box-shadow:0 10px 24px #ffb6d01a}
 .open-song{width:100%;padding:0;display:block;border:0;text-align:left;border-radius:0}
@@ -39,6 +48,7 @@
 .song-grid fieldset{border-top:1px solid var(--line);display:flex;padding:5px}
 .song-grid fieldset button{flex:auto;border:none;font-size:12px;padding:9px 5px;border-radius:12px}
 .song-grid fieldset button:last-child{color:var(--accent)}
+/* 命名 / 移动对话框与空状态 */
 .name-layer{position:fixed;inset:0;background:#ffd6e866;display:grid;place-items:center;z-index:3}
 .name-layer form{width:400px}.name-layer input{margin-top:10px}
 .name-layer form>div{justify-content:flex-end}

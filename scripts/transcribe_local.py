@@ -1,4 +1,25 @@
-"""Audio-only Japanese ASR spike; no video frames, lyrics or prompt input."""
+"""Audio-only Japanese ASR spike; no video frames, lyrics or prompt input.
+
+命令：`python scripts/transcribe_local.py <audio> <output_dir> [--model ID] [--cache DIR] [--download-model] [--trim-quiet-edges]`
+打包后：`seiko-worker transcribe_local.py ...`
+
+调用方：Electron 在用户选择「从音频听写歌词」时调用（`main.mjs`）。
+开发者也可以对一段音频做 ASR 实验。
+
+输入：音频路径；输出目录必须尚不存在。模型默认读 `$KANA_MODEL_DIR/asr` 或 `.local/models/asr`。
+输出目录内：`raw-model.json`（模型原始结果）、`raw.json`（若裁边则把时间加回原时间轴）、
+`candidates.json`、`lyrics.txt`、可选 `draft.srt`、`report.json`；stdout 打印 report。
+
+网络：默认不下载。只有显式 `--download-model` 才允许首次拉取模型；推理始终在本地。
+Electron 调用时不传该开关，因此桌面听写要求模型已安装。
+
+本任务只把 PCM 交给模型：不读视频画面、不读已有歌词、不把文件名当 prompt。
+
+Python 语法（本文件首次说明）：
+- `divmod(a, b)`：同时得到商和余数，用来把毫秒拆成时:分:秒。
+- `np.frombuffer(..., dtype="<f4")`：把 ffmpeg 吐出的小端 float32 字节看成数组。
+- f-string `f"{hours:02}"`：格式化字符串，`:02` 表示至少两位、不足补零。
+"""
 import argparse
 import json
 import os
@@ -70,6 +91,7 @@ def main():
     finished = time.monotonic()
     (args.output / "raw-model.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if offset_samples:
+        # 裁掉开头后，模型时间是相对裁切后音频的；加回 offset 才回到原文件时间轴。
         for segment in result["segments"]:
             segment["start"] += offset_samples/16000
             segment["end"] += offset_samples/16000

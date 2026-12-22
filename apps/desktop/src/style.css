@@ -1,3 +1,10 @@
+/*
+ * 全局基础样式：颜色变量、表单控件、工作室外壳、歌词编辑区和任务进度。
+ * 本文件是纯 CSS，不调用 window.kana，也不涉及 React state。
+ * 后加载的 studio.css / workflow.css / review.css 会覆盖部分规则。
+ */
+
+/* 主题色与页面底色 */
 :root{
   --ink:#4a3550;
   --accent:#ff6f9c;
@@ -24,6 +31,7 @@ body{
     radial-gradient(circle at 80% 90%,#efe0ff 0,transparent 24%),
     var(--paper);
 }
+/* 按钮、输入框、标题的通用外观 */
 button,input,textarea,select{font:inherit}
 button{
   cursor:pointer;
@@ -54,6 +62,7 @@ h2{font-size:19px;letter-spacing:-.2px;font-weight:700}
 h3{font-size:15px;margin:10px 0 7px}
 p{color:var(--muted);line-height:1.75}
 small{line-height:1.6}
+/* 工作室外壳：左侧固定栏 + 右侧主内容 */
 .shell{min-height:100vh;display:grid;grid-template-columns:228px minmax(0,1fr);overflow-x:clip}
 .sidebar{
   position:fixed;top:0;bottom:0;width:228px;
@@ -64,6 +73,7 @@ small{line-height:1.6}
   border-right:1px solid var(--line);
   box-shadow:8px 0 24px #ffb6d014;
 }
+/* 品牌标识 */
 .brand{display:flex;gap:12px;align-items:center;font-size:20px;letter-spacing:-.3px;font-weight:700}
 .brand-mark{
   display:grid;place-items:center;
@@ -74,6 +84,7 @@ small{line-height:1.6}
   box-shadow:0 8px 16px #ff8fb344;
 }
 .brand small{display:block;margin-top:4px;font-size:10px;color:var(--muted);font-weight:600;letter-spacing:1.4px}
+/* 侧栏步骤导航 */
 nav{margin-top:42px;display:grid;gap:8px}
 .nav{
   display:flex;align-items:center;gap:12px;width:100%;
@@ -86,6 +97,7 @@ nav{margin-top:42px;display:grid;gap:8px}
 .sidebar-note{margin-top:auto;font-size:11px;color:var(--muted);padding:28px 8px 12px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff8fb3;margin-right:6px}
 .build-label{padding:12px 8px 0;border-top:1px solid var(--line);font-size:10px;line-height:1.7;color:#c09aab}
+/* 主内容区与页头 */
 main{grid-column:2;min-width:0;width:auto;max-width:none;margin:0;padding:0 40px 40px;overflow-wrap:anywhere}
 header{height:73px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}
 .breadcrumb{color:#8a6780}
@@ -96,6 +108,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .eyebrow{font-size:10px;letter-spacing:2px;color:#ff6f9c;margin-bottom:12px}
 .primary{background:linear-gradient(180deg,#ff8fb3,#ff6f9c);border-color:#ff6f9c;color:#fff}
 .primary:hover:not(:disabled){background:linear-gradient(180deg,#ff7aa6,#e25586);color:#fff;border-color:#e25586}
+/* 双栏工作区：左侧编辑、右侧说明/候选 */
 .workspace-grid,.settings-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(240px,.9fr);gap:18px;align-items:stretch}
 .editor-panel,.review-panel{
   background:var(--card);
@@ -108,6 +121,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .label{display:block;font-size:12px;font-weight:700;color:#8a6780;margin:18px 0 8px}
 .editor-panel>.label:first-child{margin-top:0}
 .label span{font-weight:400;color:#c4a3b4;margin-left:8px;font-size:11px}
+/* 歌词来源标签与编辑区 */
 .tabs{display:flex;border-bottom:1px solid var(--line);margin-top:24px;gap:22px}
 .tabs button{border:0;border-radius:0;padding:12px 0;background:transparent;color:#b08a9c;position:relative;font-size:13px}
 .tabs .selected{color:#d44878}
@@ -124,6 +138,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .lyrics-input{min-height:330px;font-size:17px;line-height:2.1;padding:18px;letter-spacing:.3px;background:#fffafc;border-color:#f4d5e3}
 .editor-footer{display:flex;justify-content:space-between;align-items:center;margin-top:14px;font-size:11px;color:#c4a3b4}
 .editor-footer button{font-size:12px;padding:7px 12px}
+/* 右侧候选/说明面板 */
 .review-panel{background:linear-gradient(180deg,#fff,#fff7fb);min-width:0}
 .review-heading h2{margin:12px 0 20px}
 .mini-label{color:#d44878;font-size:11px;letter-spacing:1px}
@@ -148,6 +163,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .video-select strong{font-size:12px;overflow-wrap:anywhere}
 .video-select p{font-size:11px;margin:6px 0 0}
 .video-select button{white-space:nowrap;font-size:12px}
+/* 提示条、预览说明、模型列表 */
 .notice{display:flex;justify-content:space-between;align-items:center;background:#e9fbf3;border:1px solid #c8efdc;border-radius:16px;font-size:12px;padding:9px 14px;margin-top:14px;color:#3d8a68}
 .notice.error{background:#ffe8ee;border-color:#f5c2d0;color:#c24b6d}
 .notice button{padding:0 0 0 15px;background:transparent;border:0;color:inherit;font-size:20px}
@@ -156,6 +172,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .model-item{padding:20px 0;border-bottom:1px solid var(--line)}
 .model-item p{font-size:12px;overflow-wrap:anywhere;margin-bottom:10px}
 .model-item button{font-size:11px;padding:5px 12px}
+/* 任务进度条与加载动画 */
 .job-progress{display:flex;align-items:flex-start;gap:12px;background:#fff5f9;border:1px solid #f0d7e4;border-radius:18px;padding:14px 16px;margin:14px 0 18px}
 .job-progress.compact{margin:16px 0 0}
 .job-progress strong{display:block;font-size:13px}
@@ -170,6 +187,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .job-state button{font-size:11px}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid #ffd0e0;border-top-color:#ff6f9c;border-radius:50%;animation:spin 1.2s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* 窄屏：收窄侧栏，再改为上下堆叠 */
 @media(max-width:1080px){
   main{padding-left:24px;padding-right:24px}
   .shell{grid-template-columns:196px minmax(0,1fr)}

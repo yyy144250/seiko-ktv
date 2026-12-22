@@ -1,3 +1,17 @@
+"""Kana Studio S0 命令行入口。
+
+开发者可运行 `python -m kana_engine.cli` 或 `scripts/engine_entry.py`。
+Electron 桌面端不走本 CLI，而是通过 `python-runner.mjs` 启动
+`scripts/*.py`；那些脚本直接 import 引擎模块。本文件把 doctor / readings /
+inspect / layout / export 收成稳定的 JSON stdout，失败时向 stderr 写
+`{"error", "message"}` 并以退出码 1 结束。
+
+给 Go/Node 读者的概念：
+- `argparse`：标准库命令行解析，类似 Node 的 commander。
+- `if __name__ == "__main__":`：仅在本文件被当作脚本执行时进入，被
+  import 时不跑 `main()`。
+- `sys.exit(main())`：把 `main` 的返回值当作进程退出码。
+"""
 import argparse
 import json
 import sys
@@ -10,6 +24,19 @@ from .runtime import executable, libass_path
 
 
 def main():
+    """解析子命令并执行，成功时向 stdout 打印 JSON。
+
+    输入：读取 `sys.argv`。子命令：
+    - `doctor`：报告 ffmpeg / ffprobe / libass 路径，以及是否为打包进程。
+    - `readings <text>`：调用词典提出读音候选。
+    - `inspect <video>`：返回 `inspect_video` 的时间轴（微秒）。
+    - `layout <project> <output>`：在新目录写出 layout.json 与 subtitles.ass。
+    - `export <project> <output>`：导出 MP4；`--encoder` 可选 libx264 或
+      h264_videotoolbox。
+    输出：成功返回 0；失败打印错误 JSON 并返回 1。
+    失败：`EngineError`、`OSError`、`ValueError` 会被捕获。layout 的输出
+    目录必须尚不存在（`mkdir(..., exist_ok=False)`）。
+    """
     parser = argparse.ArgumentParser(description="Kana Studio S0 local engine")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")

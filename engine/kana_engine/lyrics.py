@@ -1,4 +1,19 @@
-"""Traceable lyric sources. Import candidates never mutate a project."""
+"""Traceable lyric sources. Import candidates never mutate a project.
+
+可追溯的歌词来源。从 UtaTen 拉取的只是未确认候选，不会直接改写工程。
+
+Electron 通过 `python-runner.mjs` 启动 `scripts/lyrics_source.py`（允许
+联网）。该脚本调用 `search_url` / `validate_utaten_url` / `fetch_page` /
+`parse_search` / `parse_detail`，把结果写到任务目录供 UI 审阅。
+
+给 Go/Node 读者的概念：
+- `urllib.parse.urlsplit` / `urljoin` / `urlencode`：拆 URL、解析相对跳转、
+  编码查询串，类似 Node 的 `URL` / `querystring`。
+- `with requests.get(...) as response:`：with-block 结束时关闭连接。
+- `bytearray`：可变字节缓冲，用来累计下载块并检查大小上限。
+- 嵌套函数 `flush` / `walk` 使用 `nonlocal`，以便修改外层的 `text`、
+  `readings`、`paragraph_break`。
+"""
 import hashlib
 import json
 import re
@@ -13,6 +28,14 @@ MAX_PAGE_BYTES = 2 * 1024 * 1024
 
 
 def validate_utaten_url(url):
+    """确认 URL 是允许的 UtaTen HTTPS 歌词页或搜索页。
+
+    输入：url，绝对 URL 字符串。
+    输出：原 url。
+    失败：非 https、主机不是 `utaten.com`、带 fragment、或路径不是
+    `/lyric/<id>/`、`/lyric/search`、`/search` 时抛
+    `EngineError("SOURCE_URL_INVALID", ...)`。
+    """
     parsed = urlsplit(url)
     if (parsed.scheme != "https" or parsed.netloc != "utaten.com"
             or parsed.fragment or not (re.fullmatch(r"/lyric/[A-Za-z0-9]+/", parsed.path)
@@ -22,6 +45,15 @@ def validate_utaten_url(url):
 
 
 def search_url(title, artist=None):
+    """根据歌名（和可选歌手）构造 UtaTen 搜索 URL。
+
+    输入：
+    - title：歌名，去掉首尾空白后不能为空。
+    - artist：可选歌手名。有歌手时用 title + artist_name 精确字段；
+      否则用站点的 layout_search_text / layout_search_type=title。
+    输出：`https://utaten.com/search?...` 字符串。
+    失败：歌名为空时抛 `EngineError("INPUT_INVALID", ...)`。
+    """
     if not title.strip():
         raise EngineError("INPUT_INVALID", "A title is needed for website search; use audio transcription otherwise")
     if artist:
@@ -32,7 +64,15 @@ def search_url(title, artist=None):
 
 
 def fetch_page(url):
-    """Bounded public-page request; validate each redirect before following it."""
+    """Bounded public-page request; validate each redirect before following it.
+
+    有界地请求公开页面；每次重定向前先校验目标 URL。
+
+    输入：url，须先能通过 `validate_utaten_url`，或为允许的搜索跳转。
+    输出：二元组 `(html_text, final_url)`。HTML 按 utf-8-sig 解码。
+    失败：URL 非法、超过 4 次跳转、非 HTML、超过 2 MiB、空响应、网络错误
+    时抛对应的 `EngineError`。连接超时 5 秒，读取超时 20 秒。
+    """
     import requests
     validate_utaten_url(url)
     current = url
@@ -43,6 +83,8 @@ def fetch_page(url):
                 if 300 <= response.status_code < 400:
                     target = urljoin(current, response.headers.get("Location", ""))
                     # UtaTen also redirects search to its public /search/=/... URL.
+                    # 搜索可能跳到 /search/=/...，该路径不在 validate 白名单里，
+                    # 但仍限制在 utaten.com 且无 fragment。
                     parsed = urlsplit(target)
                     if (parsed.scheme == "https" and parsed.netloc == "utaten.com"
                             and parsed.path.startswith("/search/=/") and not parsed.fragment):
@@ -67,6 +109,12 @@ def fetch_page(url):
 
 
 def _soup(html):
+    """把 HTML 解析成 BeautifulSoup 文档。
+
+    输入：html，非空字符串。
+    输出：BeautifulSoup 对象。
+    失败：空白 HTML 抛 `EngineError("SOURCE_EMPTY_RESPONSE", ...)`。
+    """
     from bs4 import BeautifulSoup
     if not html.strip():
         raise EngineError("SOURCE_EMPTY_RESPONSE", "Empty HTML is not a no-match result")
@@ -74,9 +122,19 @@ def _soup(html):
 
 
 def parse_search(html):
-    """Only scoped search rows count, never recommendations elsewhere on page."""
+    """Only scoped search rows count, never recommendations elsewhere on page.
+
+    只统计搜索结果区域内的行，忽略页面其它位置的推荐。
+
+    输入：html，搜索页 HTML。
+    输出：候选列表，每项含 `title`、`artist`、`url`、`confirmed: False`。
+    明确的「找不到歌词」页面返回空列表。
+    失败：找不到结果容器，或既无合法行也无明确无结果标记时抛
+    `EngineError("SOURCE_LAYOUT_CHANGED", ...)`。
+    """
     soup = _soup(html)
     # Verified in the live browser: no-match pages still contain new-song links.
+    # 无结果页仍可能带新歌链接，因此必须先看「検索結果」标题后的提示文案。
     heading = soup.find(["h2", "h3"], string=lambda s: s and s.strip() == "検索結果")
     if heading:
         following = heading.find_next_sibling()
@@ -102,7 +160,20 @@ def parse_search(html):
 
 
 def parse_detail(html, url):
-    """Read visible lyric DOM and ruby spans; ignore romanization and JSON-LD lyrics."""
+    """Read visible lyric DOM and ruby spans; ignore romanization and JSON-LD lyrics.
+
+    读取可见歌词 DOM 和 ruby 标注；忽略罗马字和 JSON-LD 里的歌词正文。
+
+    输入：
+    - html：歌词详情页 HTML。
+    - url：请求时的详情 URL，须通过校验，且若页面有 canonical 则必须一致。
+    输出：字典，含 source / providerVersion / url / title / artist /
+    htmlSha256 / confirmed: False / lines。每行含 surface、
+    paragraphBreakBefore，以及 readings（start/end 为去掉行首空白后的
+    码点下标）。
+    失败：URL 非法、找不到唯一的 `.lyricBody .hiragana`、缺歌曲元数据、
+    canonical 不一致、ruby 结构损坏、或没有任何歌词行时抛 `EngineError`。
+    """
     from bs4 import NavigableString, Comment
     validate_utaten_url(url)
     soup = _soup(html)
@@ -127,6 +198,7 @@ def parse_detail(html, url):
     paragraph_break = False
 
     def flush():
+        """把当前累积文本收成一行；空行则记为下一段的段落分隔。"""
         nonlocal text, readings, paragraph_break
         leading = len(text) - len(text.lstrip())
         surface = text.strip()
@@ -140,11 +212,13 @@ def parse_detail(html, url):
         text, readings = "", []
 
     def walk(node):
+        """深度优先遍历歌词 DOM，收集正文和 ruby。"""
         nonlocal text
         if isinstance(node, Comment):
             return
         if isinstance(node, NavigableString):
             # HTML source indentation is not a lyric line break; <br> is.
+            # HTML 源码里的缩进换行不是歌词换行；只有 <br> 才断行。
             value = str(node)
             text += unicodedata.normalize("NFC", re.sub(r"[\t\r\n]+", "", value))
             return

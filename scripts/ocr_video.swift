@@ -1,3 +1,17 @@
+// 本机硬字幕 OCR：用 macOS Vision 按固定时间步长抽帧，识别指定区域里的烧录歌词。
+//
+// 调用方：开发/导入流程里的本地画面歌词提取（import_screen_lyrics 一类脚本会消费输出 JSON）。
+// 桌面 Electron 日常生成不走本文件；这是 macOS 专用工具，Windows 没有 Vision。
+//
+// 用法：ocr-video input.mp4 output.json stepSeconds x y width height language
+// ROI 使用 Vision 的归一化坐标：原点在左下，x/y/width/height 都在 0...1。
+// 输出 JSON 是帧数组，每帧含 timeUs（微秒）和 hits（文本、置信度、框）。
+// 输出文件必须尚不存在，避免覆盖已有结果。
+//
+// 给 Go/Node 读者的概念：
+// - Swift 脚本可以直接当命令跑，CommandLine.arguments 相当于 argv。
+// - guard 失败就提前退出，类似 if 不满足就 return/exit。
+// - autoreleasepool 在循环里及时释放抽帧产生的临时对象，避免长时间 OCR 把内存撑高。
 // Local-only burned-in lyric extraction with macOS Vision.
 // Usage: ocr-video input.mp4 output.json stepSeconds x y width height language
 // ROI uses normalized bottom-left coordinates, like Vision.

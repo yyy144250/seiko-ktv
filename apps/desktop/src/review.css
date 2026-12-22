@@ -1,9 +1,18 @@
+/*
+ * 校对页与导出页样式：视频舞台、字幕叠加、pair layout、倒计时圆点、
+ * 画面设置条、波形时间轴、逐句检查器和导出表单。
+ * 纯 CSS，不调用 window.kana。karaoke 填色层见 studio.css 的 .sing-group。
+ */
+
+/* 校对双栏：左侧播放，右侧当前句 */
 .review-workspace{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(340px,1fr);gap:22px;align-items:start}
+/* 视频舞台与加载遮罩 */
 .video-stage{position:relative;background:#2a2030;border-radius:18px;overflow:hidden}
 .video-stage video{width:100%;display:block;max-height:420px}
 .video-stage{min-height:180px;aspect-ratio:16/9}
 .video-stage video{height:100%;object-fit:contain}
 .video-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff;background:#2a203099;font-size:13px}
+/* 字幕叠加：单句居中；pair 时左句靠左、右句靠右 */
 .subtitle-overlay{position:absolute;bottom:54px;left:4%;right:4%;text-align:center;color:white;font-size:18px;line-height:2;pointer-events:none;text-shadow:0 1px 3px #000,1px 0 2px #000,-1px 0 2px #000}
 .subtitle-overlay rt{font-size:10px}
 .subtitle-overlay.pair{display:block;text-align:left;left:4%;right:4%;bottom:52px;min-height:0;font-size:16px;line-height:1.55}
@@ -15,12 +24,14 @@
 .line-pair-choice{margin:12px 0 4px}
 .line-pair-choice .label{margin:0 0 6px}
 .subtitle-overlay .sung-line,.ruby-preview .sung-line{color:#ffd950}
+/* 倒计时圆点：center / left / right 跟随 pair layout */
 .countdown-row{position:relative;height:16px;margin:0 0 8px}
 .countdown-dots{position:absolute;display:flex;gap:7px;bottom:0}
 .countdown-dots.center{left:50%;transform:translateX(-50%)}
 .countdown-dots.left{left:0}
 .countdown-dots.right{right:0}
 .countdown-dots i{width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #111,0 1px 3px #000}
+/* 画面设置条 */
 .stage-bar{margin:4px 0 16px;padding:14px 14px 10px;background:#fff5f9;border:1px solid #f0d7e4;border-radius:18px}
 .stage-bar-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:8px}
 .stage-bar-head strong{font-size:14px}
@@ -39,12 +50,14 @@
 .stage-listen button{padding:6px 10px;font-size:12px}
 .stage-listen span{font-size:12px;color:var(--muted);white-space:nowrap}
 .stage-bar .help{margin:8px 0 0}
+/* 导出页样式摘要与双句样例 */
 .export-style-summary{display:grid;gap:8px;margin-bottom:8px}
 .export-style-summary .label{margin:0}
 .export-style-summary strong{font-size:14px;line-height:1.6}
 .export-style-summary button{justify-self:start}
 .ruby-preview.pair-sample{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:end;text-align:left}
 @media(max-width:1100px){.stage-grid{grid-template-columns:1fr}}
+/* 波形时间轴：概览、细节波形、可拖动字幕块 */
 .wave-timeline{margin:14px 0 4px}
 .wave-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
 .wave-toolbar strong{margin-right:4px}
@@ -57,12 +70,14 @@
 .wave-cue{position:absolute;top:7px;bottom:7px;padding:0 8px;border-radius:10px;background:#ffd6e6;color:#8a3d5c;overflow:hidden;white-space:nowrap;pointer-events:none;display:flex;align-items:center}
 .wave-cue span{overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:700}
 .wave-cue.selected{background:#ff6f9c;color:#fff;box-shadow:0 4px 10px #ff6f9c44;border-left:3px solid #fff;border-right:3px solid #fff}
+/* 播放控制与歌词列表 */
 .review-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0}
 .review-line-list{max-height:360px;overflow:auto;margin-top:10px}
 .review-line-list button{display:flex;width:100%;text-align:left;gap:12px;border-radius:0;border:0;border-bottom:1px solid #f0d7e4;line-height:1.7;background:#fff}
 .review-line-list button.selected{background:#ffe4ef;border-left:3px solid #ff6f9c}
 .review-line-list button>span{font-size:11px;color:#c08aa0;width:24px;flex:none}
 .review-line-list small{display:block;color:#b08a9c;font-size:11px}
+/* 当前句检查器：时间、注音、预览 */
 .line-inspector fieldset{border:0;padding:0;margin:0;min-width:0}
 .line-inspector .field-row button{padding:6px 10px;font-size:11px}
 .timing-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0;font-size:12px}

@@ -1,6 +1,13 @@
+/*
+ * 制作流程页样式：设置导航、导入 MV、步骤底栏、生成选项与逐行结果。
+ * 纯 CSS，不调用 window.kana。
+ */
+
+/* 侧栏模型设置入口 */
 .settings-nav{margin-top:24px;padding-top:14px;border-top:1px solid #f0d7e4}
 .nav.future{cursor:default;color:#c4a3b4;opacity:.7}
 .nav.future small{display:block;font-size:10px;margin-top:3px;color:#d7b3c4}
+/* 导入 MV 主面板 */
 .media-panel{text-align:center;padding:42px 28px}
 .media-symbol{width:74px;height:74px;display:grid;place-items:center;margin:0 auto 24px;background:#ffe4ef;color:#d44878;border-radius:22px;font-size:40px}
 .media-name{overflow-wrap:anywhere;font-size:15px;color:#8a6780;margin:20px auto;max-width:460px}
@@ -9,6 +16,7 @@
 .journey-list li{padding:0 0 16px 6px;color:#6a4560}
 .journey-list p{font-size:12px;margin:7px 0 0}
 .step-actions{margin-top:28px;padding-top:24px;border-top:1px solid #f0d7e4}
+/* 当前 MV 上下文条与步骤底栏 */
 .project-context{display:flex;align-items:center;justify-content:space-between;gap:20px;background:#fff0f6;padding:13px 18px;margin-bottom:22px;border-radius:18px}
 .project-context>div{min-width:0;display:flex;align-items:baseline;gap:15px}
 .project-context span{font-size:11px;white-space:nowrap;color:#c08aa0}
@@ -17,6 +25,7 @@
 .step-footer{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-top:24px;padding-top:22px;border-top:1px solid #f0d7e4}
 .step-footer>div{text-align:right}
 .step-footer .help{margin:8px 0 0}
+/* 生成页素材摘要 */
 .input-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 16px;margin-top:12px;border:1px solid #f0d7e4;border-radius:16px}
 .input-summary>div{min-width:0}
 .input-summary .label{margin:0 0 8px}
@@ -32,6 +41,7 @@
 .media-facts{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:14px 0;color:#8a6780;font-size:12px}
 .media-facts span{padding:4px 10px;background:#ffe4ef;border-radius:999px}
 .input-summary .media-facts{justify-content:flex-start}
+/* 生成选项与阶段状态 */
 .generation-options{border:0;padding:0;margin:16px 0 0;min-width:0}
 .generation-options legend{font-size:16px;font-weight:700;margin-bottom:8px}
 .phase-list{list-style:none;padding:0;margin:12px 0}
@@ -44,6 +54,7 @@
 .review-actions>button{width:100%}
 .phase-failed,.phase-cancelled{background:#ffe8ee;color:#c24b6d}
 .phase-running{background:#dcf8ee}
+/* 生成结果逐行列表 */
 .generated-results{margin-top:24px}
 .generated-lines{max-height:520px;overflow:auto}
 .generated-line{display:grid;grid-template-columns:30px minmax(0,1fr) 170px;gap:16px;align-items:center;padding:18px 0;border-bottom:1px solid #f4d5e3;font-size:17px;line-height:2.2}

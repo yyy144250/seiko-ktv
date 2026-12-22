@@ -1,2 +1,8 @@
 <!doctype html>
+<!--
+  渲染进程的 HTML 外壳。Electron 加载打包后的 ui/index.html；开发态由 Vite 提供本文件。
+  Content-Security-Policy 限制页面只能加载自身脚本/样式，媒体和 fetch 额外允许 seiko-media:
+  自定义协议，这样校对页能播本地 MV，却不能任意读磁盘路径。
+  #root 由 src/main.tsx 挂载 React。
+-->
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: seiko-media:; connect-src 'self' seiko-media:; object-src 'none'; base-uri 'none'"><title>seiko</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>

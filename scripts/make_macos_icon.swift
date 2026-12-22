@@ -1,3 +1,16 @@
+// 从 resources/macos/seiko-avatar.jpg 生成 macOS 应用图标 seiko.icns。
+//
+// 调用方：开发者在仓库根执行本脚本（可传入仓库根路径）。打包流水线读取已经生成好的
+// resources/macos/seiko.icns，不在每次打包时重跑本文件。
+//
+// 流程：按 Apple iconset 所需的 16...1024 像素画出圆角底板和头像，写成 .local/seiko.iconset，
+// 再调用 /usr/bin/iconutil 合成 icns，最后删掉临时 iconset。
+// 小于等于 64px 的尺寸会裁脸部，避免小图标看不清五官。
+//
+// 给 Go/Node 读者的概念：
+// - 这是 Swift 命令行脚本，不是 Electron 代码。
+// - NSImage / CGContext 是 AppKit 绘图 API，坐标系原点在左下。
+// - Process 相当于 Node 的 spawn，用来跑系统自带的 iconutil。
 import AppKit
 import Foundation
 

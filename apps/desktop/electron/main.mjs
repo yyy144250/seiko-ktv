@@ -1,3 +1,26 @@
+/**
+ * 本文件是 seiko 桌面应用的 Electron 主进程入口。
+ *
+ * 在应用中的位置：
+ * - 启动后创建唯一的 BrowserWindow，加载打包好的 UI（ui/index.html）；
+ * - 通过 ipcMain.handle 承接 preload 暴露的 window.kana.* 调用；
+ * - 负责项目库、草稿、视频检测、生成、校对、导出、模型配置，以及拉起本地 Python。
+ *
+ * 给 Go/Node 读者的概念：
+ * - Electron 把 Chromium 窗口和 Node 主进程绑在一起。主进程能访问文件系统和子进程；
+ *   页面（渲染进程）默认不能。两者用 IPC（进程间消息）通信，类似本机 RPC。
+ * - ipcMain.handle(channel, fn) 对应渲染进程的 ipcRenderer.invoke，一问一答。
+ *   webContents.send 是主进程主动推送（进度）。
+ * - contextIsolation + sandbox + preload：页面只能调用白名单 API，不能 require('fs')。
+ * - app.isPackaged 区分开发态与安装包。打包后代码和资源在 process.resourcesPath；
+ *   开发态则用仓库根目录。用户数据目录也因此不同。
+ * - safeStorage 用操作系统钥匙串加密 API key，密文才能写入 library.json。
+ * - protocol.handle 注册自定义 scheme（这里是 seiko-media），让页面用 token URL 播本地媒体，
+ *   而不把真实路径暴露给渲染进程。
+ * - 本文件是 ESM（.mjs）。必须等模块求值完成，Electron 才会发 ready；
+ *   因此不能在模块顶层 await app.whenReady()。
+ */
+
 import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
 import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
@@ -19,14 +42,20 @@ import {applyNativeRuntime} from './runtime.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
 
+// 自定义协议必须在 app ready 之前登记为特权 scheme，否则页面无法用 fetch / <video> 加载它。
+// standard+secure：按普通 URL 解析；stream：支持媒体流；supportFetchAPI / corsEnabled：校对页才能请求。
 protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true,corsEnabled:true}}]);
+// token -> {path, type}。URL 只带随机 token，主进程再映射到已授权文件。切换项目或重新授权时清空。
 const mediaTokens = new Map();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// 打包后资源在 process.resourcesPath；开发态从 electron/ 向上三级到仓库根。
 const root = app.isPackaged ? process.resourcesPath : path.resolve(here, '../../..');
+// 数据目录：环境变量优先；打包后放到系统 appData/seiko；开发态放到仓库 .local/desktop。
 let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
 process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
 process.env.KANA_WORK_DIR=storage;
+// 打包后把随 worker 分发的 native 工具 prepend 到 PATH；开发态则接入仓库 .local/native。
 if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker','_internal','native')+path.delimiter+process.env.PATH;
 else applyNativeRuntime(root);
 mkdirSync(storage, {recursive: true, mode: 0o700});
@@ -35,10 +64,23 @@ const base=storage;
 let config;
 const uiUrl = pathToFileURL(path.join(here, '../ui/index.html')).href;
 let window, state = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
+// active：当前长任务（检测、生成、听写等），同时只允许一个。saving：串行化所有 persist。
 let active = null, saving = Promise.resolve();
+
+/**
+ * 把内存 state 收成可以发给渲染进程的视图。
+ * 去掉 songs / reviewHistory 等内部字段；视频只保留 id/name/metadata；
+ * 配置走 publicProfile（不含密钥）；generation 去掉本地 directory；
+ * 导出记录只保留文件名，不把用户选择的绝对路径回给页面。
+ */
 const publicState = () => ({...state, songs:undefined,  reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
   profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation),
   exportRecord: state.exportRecord ? {generationId:state.exportRecord.generationId,revision:state.exportRecord.revision,name:path.basename(state.exportRecord.path)} : null});
+
+/**
+ * 把当前项目写盘。配置里的 profiles 若已换成新数组，先原子写入 library.json。
+ * 没有 projectId 说明还没打开项目，拒绝保存。
+ */
 async function persist() {
   if(!state.projectId)throw new Error('请先打开项目');
   if(config.profiles!==state.profiles){
@@ -48,6 +90,12 @@ async function persist() {
   }
   await saveSong(storage,state);
 }
+
+/**
+ * 在内存里改 state 并落盘。失败则回滚到进入前的快照。
+ * 所有 transaction 排在 saving 这条 Promise 链上，避免两次保存交错写坏 JSON。
+ * saving 自己吞掉错误，这样一次失败不会卡住后续保存。
+ */
 function transaction(fn) {
   const next = saving.then(async () => {
     const previous = structuredClone(state);
@@ -57,6 +105,16 @@ function transaction(fn) {
   saving = next.catch(() => {});
   return next;
 }
+
+/**
+ * 注册一个 IPC handler。
+ * 输入：channel 名、业务函数 fn(value)。
+ * 输出：统一包装成 {ok:true, value} 或 {ok:false, error}，避免把异常栈抛到渲染进程。
+ *
+ * 为什么检查 sender / mainFrame / url：
+ * - 只接受本窗口、主 frame、且 URL 必须是本地 ui/index.html。
+ * - 防止其它页面、iframe 或被导航走的文档调用主进程能力。
+ */
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, value) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== uiUrl) throw new Error('非法窗口请求');
@@ -64,10 +122,24 @@ function handle(channel, fn) {
     catch (error) { return {ok: false, error: error.message || '操作失败'}; }
   });
 }
+
+/** 向 UI 推送任务进度。窗口已销毁则忽略。ratio 为 0–1，未知时传 null。 */
 function progress(message, ratio=null) { if (window && !window.isDestroyed()) window.webContents.send('job:progress', {message, ratio}); }
+
+/**
+ * 主进程内对 python-runner 的薄封装。默认使用当前 active 任务的 AbortSignal。
+ * 输入/输出与 executePython 相同：成功返回 stdout 字符串。
+ */
 async function runPython(script, args, signal = active.controller.signal, options) {
   return executePython(root, script, args, signal, options);
 }
+
+/**
+ * 保证全局只有一个长任务。
+ * 输入：fn(signal)。输出：fn 的返回值。
+ * 已有任务时直接拒绝。结束时清空 active、清掉进度文案，并 resolve finished，
+ * 供退出流程等待 Python 进程组被收掉。
+ */
 async function task(fn) {
   if (active) throw new Error('请等待当前任务完成或取消');
   let finish;
@@ -75,11 +147,22 @@ async function task(fn) {
   try { return await fn(active.controller.signal); }
   finally { active = null; progress(''); finish(); }
 }
+
+/**
+ * 用系统钥匙串解密配置里的 API key。
+ * 输入：profile（secret 为 base64 密文）。输出：明文；没有 secret 则空字符串。
+ * 钥匙串不可用时拒绝，避免在无法解密时误当成「没有密钥」。
+ */
 async function secret(profile) {
   if (!profile.secret) return '';
   if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('系统钥匙串不可用');
   return (await safeStorage.decryptStringAsync(Buffer.from(profile.secret, 'base64'))).result;
 }
+
+/**
+ * 把模型/网站/听写得到的歌词存成候选，不直接覆盖用户草稿。
+ * 最多保留最近 10 条。baseDigest 记录生成时候选所基于的正文，便于 UI 判断是否过期。
+ */
 async function candidate(text, source, baseText, details) {
   const result = {id: randomUUID(), text, source, baseDigest: textDigest(baseText), createdAt: new Date().toISOString(), details};
   await transaction(() => { state.candidates = [...state.candidates.slice(-9), result]; });
@@ -88,6 +171,12 @@ async function candidate(text, source, baseText, details) {
 
 // Electron must finish evaluating the ES module before emitting ready.
 // Do not await app.whenReady() at module scope: that blocks startup.
+// 模块顶层若 await whenReady，会卡住 Electron 的启动握手，窗口永远出不来。
+
+/**
+ * macOS 开发态设置 Dock 图标。打包后的 .icns 由应用包自己提供，这里只处理 PNG。
+ * nativeImage 不能加载 .icns，所以开发态用 resources/macos/seiko.png。
+ */
 function applyAppIcon() {
   if (process.platform !== 'darwin' || !app.dock) return;
   // nativeImage only loads PNG/JPEG. The .icns file is for the packaged app bundle.
@@ -96,10 +185,15 @@ function applyAppIcon() {
   if (!image.isEmpty()) app.dock.setIcon(image);
 }
 
+/**
+ * 主流程：ready 之后建窗口、注册协议与全部 IPC，最后 loadURL。
+ * 启动失败由文件末尾的 catch 记日志并 app.exit(1)。
+ */
 async function main() {
 await app.whenReady();
 app.setName('seiko');
 applyAppIcon();
+// seiko-media://asset/<token>：hostname 必须是 asset，且不能带 query/hash，防止拼接出意外路径。
 protocol.handle('seiko-media', async request => {
   const url=new URL(request.url);
   const file=url.hostname==='asset' && !url.search && !url.hash ? mediaTokens.get(url.pathname.slice(1)) : null;
@@ -107,6 +201,7 @@ protocol.handle('seiko-media', async request => {
   try { return await fileResponse(file,request); } catch { return new Response(null,{status:404}); }
 });
 // Preserve the historical Electron app identity for existing safeStorage keys.
+// 应用菜单和 userData 身份会影响钥匙串里已保存的密钥条目，不能随意改名。
 Menu.setApplicationMenu(Menu.buildFromTemplate([{label: 'seiko', submenu: [{label: '退出 seiko', role: 'quit'}]}, {label: '编辑', submenu: [{role: 'undo'}, {role: 'redo'}, {type: 'separator'}, {role: 'cut'}, {role: 'copy'}, {role: 'paste'}, {role: 'selectAll'}]}, {label: '窗口', submenu: [{role: 'minimize'}, {role: 'close'}]}]));
 try {
   config=await initialize(base);
@@ -118,23 +213,35 @@ try {
 window = new BrowserWindow({width: 1260, height: 860, minWidth: 950, minHeight: 660,
   title: 'seiko', backgroundColor: '#f7f8fa', icon: path.join(root, 'resources/macos/seiko.png'),
   webPreferences: {preload: path.join(here, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true}});
+// 禁止页面 window.open、禁止导航离开本地 UI、拒绝所有权限请求（摄像头、通知等）。
 window.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
 window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) event.preventDefault(); });
 window.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+// 页面若因未保存修改拦截关闭，弹出确认框。选「关闭并放弃」才真正允许 unload。
 window.webContents.on('will-prevent-unload', event => {
   const answer = dialog.showMessageBoxSync(window, {type: 'question', buttons: ['返回工作区', '关闭并放弃未保存修改'],
     defaultId: 0, cancelId: 0, message: '有未保存的修改或正在运行的任务', detail: '返回工作区可保存草稿或取消任务。'});
   if (answer === 1) event.preventDefault();
 });
+
+// —— IPC：workspace:load ——
+// 返回当前公开 state。UI 启动或重新载入时调用。无输入。
 handle('workspace:load', publicState);
+
+// —— IPC：library:list ——
+// 等待未完成的保存，确认库标记仍在，再列出项目卡片和分组文件夹。
 handle('library:list',async()=>{
   await saving;
   await checkLibrary(config.root);
   return {root:config.root,items:await listSongs(config.root),folders:await listFolders(config.root)};
 });
+
+// —— IPC：library:action ——
+// 项目库的全部变更都走这一条，input.action 区分具体操作。整段包在 task 里，避免和生成/检测并行改磁盘。
 handle('library:action',input=>task(async()=>{
   await saving;
   const {action,id,name}=input;
+  // choose：弹出目录选择；default：回到数据根下的 Projects。切换后清空 mediaTokens。
   if(action==='choose'||action==='default'){
     let target=path.join(base,'Projects');
     if(action==='choose'){
@@ -152,6 +259,7 @@ handle('library:action',input=>task(async()=>{
   }
   const root=config.root;
   await checkLibrary(root);
+  // reveal：在 Finder / 资源管理器中显示项目、分组或库根。
   if(action==='reveal'){
     const error=await shell.openPath(id?await projectFolder(root,id):input.folder?await collectionPath(root,input.folder):root);
     if(error)throw new Error(error);
@@ -165,6 +273,7 @@ handle('library:action',input=>task(async()=>{
     await renameFolder(root,input.folder,name);
     return;
   }
+  // 删除分组：移到系统废纸篓，而不是直接 rm。库根不可删。
   if(action==='trashFolder'){
     const folder=await collectionPath(root,input.folder);
     if(folder===root)throw new Error('不能删除项目库根目录');
@@ -192,6 +301,7 @@ handle('library:action',input=>task(async()=>{
     await saveSong(await projectFolder(root,id),{...song,projectName:projectName(name)});
     return;
   }
+  // 复制项目：带上封面、generations、exports；导出记录清空，避免新项目指向旧成片路径。
   if(action==='copy'){
     const song=await readSong(root,id);
     const source=await projectFolder(root,id);
@@ -204,24 +314,35 @@ handle('library:action',input=>task(async()=>{
   storage=await projectFolder(root,key);
   state={...song,profiles:config.profiles};
   mediaTokens.clear();
+  // 上次若在生成中途退出，磁盘上会留下 status=running。打开时改成 interrupted，避免 UI 以为任务还在跑。
   if(state.generation?.status==='running'){
     state.generation.status='interrupted';
     for(const phase of state.generation.phases)if(['running','pending'].includes(phase.status))phase.status='interrupted';
     await persist();
   }
 }));
+
+/**
+ * 为项目生成封面 JPEG。失败只忽略：没有系统预览不应阻止导入视频。
+ */
 async function thumbnail(folder,video){
   try{
     const image=await nativeImage.createThumbnailFromPath(video.path,{width:480,height:270});
     await writeFile(path.join(folder,'cover.jpg'),image.toJPEG(78));
   }catch{/* A missing Quick Look preview must not prevent import. */}
 }
+
+// —— IPC：cache:info / cache:clear ——
+// 只统计/清理当前项目的 jobs、sources、refinements。清理前弹出确认。
 handle('cache:info',()=>temporaryCache(storage));
 handle('cache:clear',()=>task(async()=>{
   const info=await temporaryCache(storage);
   const answer=await dialog.showMessageBox(window,{type:'question',buttons:['保留','清理临时缓存'],defaultId:0,cancelId:0,message:`清理 ${(info.bytes/1024**2).toFixed(1)} MB 临时缓存？`,detail:'保留歌词、校对、生成音轨、导出视频与模型。清理已完成听写的中间音频、网站页面和局部对齐临时文件。'});
   return answer.response===1?temporaryCache(storage,true):{...info,cleared:false};
 }));
+
+// —— IPC：models:list / models:install ——
+// 列表与安装都走本地 Python。安装允许联网（allowNetwork），并只接受已知 ASR 或分离模型 id。
 handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value))));
 handle('models:install', input=>task(async signal=>{
   if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL)throw new Error('未知模型');
@@ -230,6 +351,10 @@ handle('models:install', input=>task(async signal=>{
   const value=await executePython(root,'manage_models.py',['install','--model',modelId],signal,{allowNetwork:true});
   return JSON.parse(value.trim().split('\n').at(-1));
 }));
+
+// —— IPC：draft:save ——
+// revision 必须等于当前 state.revision，这是乐观锁：防止过期页面覆盖新草稿。
+// 保存成功后 revision+1。若导入字幕的正文已被改掉，丢弃 importedSubtitles。
 handle('draft:save', input => transaction(() => {
   if (input.revision !== state.revision) throw new Error('工作区已更新，请重新载入后再保存');
   state.text = cleanText(input.text); state.title = cleanText(input.title, 300);
@@ -238,12 +363,18 @@ handle('draft:save', input => transaction(() => {
   state.revision += 1;
   return publicState();
 }));
+
+// —— IPC：lyrics:import ——
+// 系统文件框选 txt。超过 400000 字节拒绝。取消返回 null。不自动写入 state，由 UI 再 save。
 handle('lyrics:import', async () => {
   const result = await dialog.showOpenDialog(window, {properties: ['openFile'], filters: [{name: '歌词文本', extensions: ['txt']} ]});
   if (result.canceled) return null;
   if ((await stat(result.filePaths[0])).size > 400000) throw new Error('歌词文件过大');
   return cleanText(await readFile(result.filePaths[0], 'utf8'));
 });
+
+// —— IPC：subtitles:import ——
+// 必须已检测视频且当前无长任务。解析成功后写入 importedSubtitles，并把正文换成字幕文本。
 handle('subtitles:import', async () => {
   if(active || !state.video?.metadata)throw new Error('请先检测视频并等待当前任务完成');
   const selected=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'时间轴字幕',extensions:['srt','lrc','ass']}]});
@@ -252,7 +383,10 @@ handle('subtitles:import', async () => {
   const parsed=parseSubtitles(await readFile(selected.filePaths[0],'utf8'),path.extname(selected.filePaths[0]).toLowerCase(),state.video.metadata.durationUs);
   return transaction(()=>{state.importedSubtitles={...parsed,videoId:state.video.id};state.text=parsed.text;state.source='paste';state.revision+=1;return publicState();});
 });
+
+// video:pick 只记下用户选中的路径，真正检测在 video:choose。这样 UI 可以先展示文件名再确认导入。
 let pendingVideos=null;
+// —— IPC：video:pick / video:choose / video:inspect ——
 handle('video:pick', async () => {
   if (active) throw new Error('请先完成或取消正在运行的任务');
   const empty=!state.video&&!state.title&&!state.text;
@@ -305,10 +439,15 @@ handle('video:inspect', () => task(async signal => {
   }}));
   signal.throwIfAborted();
   return transaction(() => {
+    // 文件哈希变了就换新的 video.id，让旧 generation 因 videoId 对不上而过期。
     state.video = {...video, id: video.metadata?.sha256 && video.metadata.sha256 !== metadata.sha256 ? randomUUID() : video.id, metadata};
     return publicState().video;
   });
 }));
+
+// —— IPC：generation:start / generation:reveal ——
+// 开始前核对 videoId、revision、正文，防止用过期草稿生成。
+// 若已有校对稿，先归档到 reviewHistory。publish 把阶段进度推给 UI。
 handle('generation:start', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id || input.revision !== state.revision || cleanText(input.text) !== state.text) throw new Error('素材或歌词已变化，请保存当前草稿后再生成');
   const options = generationOptions(input.options);
@@ -328,12 +467,14 @@ handle('generation:start', input => task(async signal => {
 handle('generation:reveal', async input => {
   if (!state.generation || input.id !== state.generation.id) throw new Error('生成记录不存在');
   const directory = path.join(storage, 'generations', state.generation.id);
+  // 防止 generation.id 含路径片段后走出 generations 目录。
   if (path.dirname(directory) !== path.join(storage, 'generations')) throw new Error('生成记录路径不正确');
   await accessResult(directory);
   shell.showItemInFolder(path.join(directory, 'result.json')); return true;
 });
 async function accessResult(directory) { await stat(path.join(directory, 'result.json')); }
 
+// —— IPC：review:open / save / refine / media / export / reveal-export ——
 handle('review:open', input => transaction(() => {
   if(active)throw new Error('请等待当前任务完成');
   if(state.review) state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
@@ -353,6 +494,7 @@ handle('review:refine', input=>task(async signal=>{
   if(!line||line.startUs===null||line.endUs===null||line.startUs>=line.endUs)throw new Error('请先填写本句大致起止时间');
   // Search the whole gap between neighbors. A start that is several seconds late
   // cannot be recovered if the window only looks one second before the current time.
+  // 搜索窗口取「上一句结束 ~ 下一句开始」；没有邻句时才在当前时间两侧各扩 1 秒。
   const previousEnd=state.review.lines[index-1]?.endUs;
   const nextStart=state.review.lines[index+1]?.startUs;
   const startUs=Math.max(0,Number.isSafeInteger(previousEnd)?previousEnd:line.startUs-1_000_000);
@@ -373,6 +515,7 @@ handle('review:refine', input=>task(async signal=>{
 handle('review:media', async input => {
   const generation=requireCurrentGeneration(state,input.generationId);
   mediaTokens.clear();
+  // 每次重新授权都换新 token，旧 URL 立即失效。页面只拿到 seiko-media://asset/<token>。
   function grant(file,type) {
     const token=randomUUID();mediaTokens.set(token,{path:file,type});
     return `seiko-media://asset/${token}`;
@@ -415,6 +558,8 @@ handle('review:reveal-export', () => {
   shell.showItemInFolder(state.exportRecord.path);return true;
 });
 
+// —— IPC：profile:save / profile:test ——
+// 保存时用 safeStorage 加密 API key。baseUrl 没变则沿用旧密文；clearKey 可删除密钥。
 handle('profile:save', input => transaction(async () => {
   const value = validateProfile(input);
   const old = state.profiles.find(p => p.id === value.id);
@@ -439,6 +584,7 @@ handle('profile:test',input=>task(async signal=>{
     else {
       // A one-second silent WAV exercises the actual transcription endpoint;
       // it never sends user video/audio or treats silence as a lyric candidate.
+      // 手工拼 16kHz 单声道 16-bit PCM 的 1 秒静音 WAV 头和数据，只为打到真实转写接口。
       const audio=Buffer.alloc(32044);audio.write('RIFF');audio.writeUInt32LE(32036,4);audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);audio.writeUInt32LE(16000,24);audio.writeUInt32LE(32000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(32000,40);
       try {await requestModel(profile,await secret(profile),{audio},{signal});}
       catch(error){if(error.message!=='音频模型没有识别出文字')throw error;}
@@ -446,6 +592,9 @@ handle('profile:test',input=>task(async signal=>{
     return {message:'实际接口请求成功；此测试不代表日语歌曲识别质量'};
   } finally {clearTimeout(timeout);}
 }));
+
+// —— IPC：lyrics:search / lyrics:fetch ——
+// 只允许 https://utaten.com/lyric/<id>/ 这种详情链接，防止把任意 URL 交给 Python 去抓。
 handle('lyrics:search',input=>task(async signal=>{
   const title=cleanText(input.title,300).trim();if(!title)throw new Error('请填写歌名');
   const directory=path.join(storage,'sources',randomUUID());
@@ -463,6 +612,9 @@ handle('lyrics:fetch',input=>task(async signal=>{
   if(result.status!=='candidate')throw new Error('歌词来源暂时不可用，可以继续粘贴歌词或从音轨听写');
   return candidate(result.candidate.lines.map(l=>l.surface).join('\n'),'website',cleanText(input.text),{url:url.href,evidence:'website-unverified'});
 }));
+
+// —— IPC：model:generate ——
+// 文本模型结果只进入 candidates，不覆盖用户草稿。120 秒超时会 abort 当前任务。
 handle('model:generate', input => task(async signal => {
   const profile = state.profiles.find(p => p.id === input.profileId && p.kind === 'text');
   if (!profile) throw new Error('请先配置文本模型');
@@ -475,6 +627,10 @@ handle('model:generate', input => task(async signal => {
     return await candidate(result, 'model', text, {profile: publicProfile(profile), evidence: text.trim() ? 'provided-text' : 'title-only-unverified'});
   } finally { clearTimeout(timeout); }
 }));
+
+// —— IPC：audio:transcribe ——
+// 先从视频抽出 wav。profileId==='local' 走本地 ASR；否则必须是 audio 配置且用户确认上传。
+// 云端路径限制 24 MB，超时 180 秒。
 handle('audio:transcribe', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id) throw new Error('请先导入视频');
   const video = {...state.video};
@@ -508,6 +664,9 @@ handle('audio:transcribe', input => task(async signal => {
     return await candidate(result, 'asr', baseText, {profile: publicProfile(profile), videoName: video.name, videoId: video.id});
   } finally { clearTimeout(timeout); }
 }));
+
+// —— IPC：job:cancel / lyrics:export ——
+// cancel 只 abort 当前 AbortController；真正杀进程组在 python-runner。
 handle('job:cancel', () => { active?.controller.abort();  return true; });
 handle('lyrics:export', async input => {
   const text = cleanText(input.text);
@@ -518,8 +677,10 @@ handle('lyrics:export', async input => {
 });
 await window.loadURL(uiUrl);
 console.info('seiko: desktop page loaded');
+// 空处理：macOS 关掉窗口后不立刻退出应用的默认行为在这里被关掉，真正退出走 window closed。
 app.on('window-all-closed', () => {});
 let stoppingForQuit = false;
+// 有长任务时拦截退出：先问用户，确认后 abort，等 finished 再 quit。
 app.on('before-quit', event => {
   if (!active) return;
   event.preventDefault();
