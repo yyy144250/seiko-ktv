@@ -6,14 +6,15 @@
 
 ## 下载
 
-当前版本是 **v0.4.0**。已发布安装包面向 Apple Silicon Mac。Windows x64 代码路径已接入，安装包需要在 Windows 上另行构建：
+当前版本是 **v0.5.0**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
 
-- [DMG](https://github.com/yyy144250/seiko-ktv/releases/download/v0.4.0/seiko-0.4.0-macos-arm64.dmg)
-- [ZIP](https://github.com/yyy144250/seiko-ktv/releases/download/v0.4.0/seiko-0.4.0-macos-arm64.zip)
-- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.4.0)
-- [v0.4.0 说明](docs/releases/v0.4.0.md)
+- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.5.0)
+- [v0.5.0 说明](docs/releases/v0.5.0.md)
+- macOS DMG：`seiko-0.5.0-macos-arm64.dmg`
+- macOS ZIP：`seiko-0.5.0-macos-arm64.zip`
+- Windows ZIP：`seiko-0.5.0-windows-x64.zip`
 
-这是开发预览版，使用本机 ad-hoc 签名，未经 Apple 公证。仓库为私有，下载需要有访问权限的 GitHub 账号。
+这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的 Mac 安装包仍可从 [v0.4.0](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.4.0) 下载。
 
 ## 能做什么
 
@@ -109,7 +110,7 @@ cd apps/desktop && npm test
 
 ## 已知限制
 
-- 已发布安装包仅面向 Apple Silicon。Windows x64 可走本地开发路径；没有 NVIDIA CUDA 时，听写和对齐回退到 CPU。Intel Mac 尚未支持。
+- v0.5.0 起提供 macOS Apple Silicon 与 Windows x64 安装包。没有 NVIDIA CUDA 时，Windows 听写和对齐回退到 CPU。Intel Mac 尚未支持。
 - 安装包未签名公证，也还没有在干净机器上完成公开发行验收。
 - 听写、UtaTen 查询和自动对齐的质量仍不稳定，不能代替校对。
 - 预览字幕用于编辑，最终成片以导出引擎的排版为准。
