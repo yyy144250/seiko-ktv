@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,mkdir,readFile,symlink} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,projectName} from '../electron/library.mjs';
+
+const folder=()=>mkdtemp(path.join(os.tmpdir(),'seiko-library-'));
+test('migration preserves original, separates profiles, names empty songs and copies generated tracks',async()=>{
+  const base=await folder(),id=randomUUID();
+  const old={...blank(),profiles:[{secret:'private'}],songs:[blank()],generation:{id}};
+  const raw=JSON.stringify(old);
+  await writeFile(path.join(base,'workspace.json'),raw);
+  await mkdir(path.join(base,'generations',id),{recursive:true});
+  await writeFile(path.join(base,'generations',id,'track'),'music');
+  const {root}=await initialize(base);
+  assert.equal(await readFile(path.join(base,'workspace.json'),'utf8'),raw);
+  assert.equal((await initialize(base)).root,root);
+  const items=await listSongs(root);
+  assert.equal(items.length,2);
+  assert.notEqual(items[0].name,items[1].name);
+  const key=items.find(x=>x.name==='未命名项目 1').id;
+  const dir=await projectFolder(root,key);
+  const song=await readSong(root,key);
+  assert.equal(song.profiles,undefined);
+  assert.equal(song.songs,undefined);
+  const copy=await createSong(root,song,'副本',dir);
+  await writeFile(path.join(dir,'generations',id,'track'),'changed');
+  assert.equal(await readFile(path.join(root,copy,'generations',id,'track'),'utf8'),'music');
+});
+test('project rename leaves song title intact and recovers from a damaged autosave',async()=>{
+  const {root}=await initialize(await folder());
+  const id=await createSong(root,{...blank(),title:'original'},'first');
+  const dir=await projectFolder(root,id);
+  const song=await readSong(root,id);
+  await saveSong(dir,{...song,projectName:'renamed'});
+  assert.equal((await readSong(root,id)).title,'original');
+  await writeFile(path.join(dir,'project.json'),'{');
+  assert.equal((await readSong(root,id)).projectName,'first');
+  assert.equal((await readSong(root,id)).projectName,'first');
+});
+test('reject blank names, unrelated directories, symlinks and traversal',async()=>{
+  const base=await folder(),id=randomUUID();
+  assert.throws(()=>projectName('  '));
+  await symlink(await folder(),path.join(base,id));
+  await assert.rejects(projectFolder(base,id));
+  await assert.rejects(projectFolder(base,'..'));
+  await assert.rejects(checkLibrary(base,true));
+});

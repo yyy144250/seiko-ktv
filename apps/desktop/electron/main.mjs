@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
+import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
 import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -11,29 +11,38 @@ import { requestModel } from './model-client.mjs';
 import { openReview, validateReview, requireExportable, requireCurrentGeneration } from './review.mjs';
 import { fileResponse } from './media-stream.mjs';
 import { parseSubtitles } from './subtitle-import.mjs';
-import {writeWorkspace,loadWorkspace,temporaryCache} from './workspace-files.mjs';
+import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 
-import {attachVideos,changeProject,projectList} from './projects.mjs';
+import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,projectName} from './library.mjs';
+import {attachVideos,songTitle} from './projects.mjs';
 
 protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true}}]);
 const mediaTokens = new Map();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = app.isPackaged ? process.resourcesPath : path.resolve(here, '../../..');
-const storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
+let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
 process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
 process.env.KANA_WORK_DIR=storage;
 if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker/_internal/native')+path.delimiter+process.env.PATH;
 mkdirSync(storage, {recursive: true, mode: 0o700});
 app.setPath('userData', storage);
+const base=storage;
+let config;
 const uiUrl = pathToFileURL(path.join(here, '../ui/index.html')).href;
 let window, state = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 let active = null, saving = Promise.resolve();
-const publicState = () => ({...state, songs:undefined, projects:projectList(state), reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
+const publicState = () => ({...state, songs:undefined,  reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
   profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation),
   exportRecord: state.exportRecord ? {generationId:state.exportRecord.generationId,revision:state.exportRecord.revision,name:path.basename(state.exportRecord.path)} : null});
 async function persist() {
-  await writeWorkspace(storage,state);
+  if(!state.projectId)throw new Error('请先打开项目');
+  if(config.profiles!==state.profiles){
+    const next={...config,profiles:state.profiles};
+    await writeWorkspace(base,next,'library');
+    config=next;
+  }
+  await saveSong(storage,state);
 }
 function transaction(fn) {
   const next = saving.then(async () => {
@@ -86,20 +95,11 @@ protocol.handle('seiko-media', async request => {
 // Preserve the historical Electron app identity for existing safeStorage keys.
 Menu.setApplicationMenu(Menu.buildFromTemplate([{label: 'seiko', submenu: [{label: '退出 seiko', role: 'quit'}]}, {label: '编辑', submenu: [{role: 'undo'}, {role: 'redo'}, {type: 'separator'}, {role: 'cut'}, {role: 'copy'}, {role: 'paste'}, {role: 'selectAll'}]}, {label: '窗口', submenu: [{role: 'minimize'}, {role: 'close'}]}]));
 try {
-  const loaded = await loadWorkspace(storage),data=loaded.state;
-  if (data.version !== 1 || !Array.isArray(data.profiles) || !Array.isArray(data.candidates)) throw new Error('Unsupported workspace');
-  cleanText(data.text); state = data;
-  if(loaded.recovered){await persist();dialog.showMessageBox({type:'info',message:'工作区已从上次备份恢复',detail:'损坏文件已单独保留。请检查最近的编辑。'});}
-  if (state.generation?.status === 'running') {
-    state.generation.status = 'interrupted';
-    for (const phase of state.generation.phases) if (['running', 'pending'].includes(phase.status)) phase.status = 'interrupted';
-    await persist();
-  }
-} catch (e) {
-  if (e.code !== 'ENOENT') {
-    dialog.showErrorBox('工作区无法读取', '现有工作区未被覆盖。请检查 .local/desktop/workspace.json 后重启。');
-    app.quit(); process.exit(1);
-  }
+  config=await initialize(base);
+  state.profiles=config.profiles;
+} catch(e){
+  dialog.showErrorBox('项目库无法读取',e.message);
+  app.exit(1);return;
 }
 window = new BrowserWindow({width: 1260, height: 860, minWidth: 950, minHeight: 660,
   title: 'seiko', backgroundColor: '#f7f8fa',
@@ -113,10 +113,71 @@ window.webContents.on('will-prevent-unload', event => {
   if (answer === 1) event.preventDefault();
 });
 handle('workspace:load', publicState);
-handle('project:switch', input => task(async () => {
-  await transaction(()=>{ state=changeProject(state,input.action,input.id); });
+handle('library:list',async()=>{
+  await saving;
+  await checkLibrary(config.root);
+  return {root:config.root,items:await listSongs(config.root)};
+});
+handle('library:action',input=>task(async()=>{
+  await saving;
+  const {action,id,name}=input;
+  if(action==='choose'||action==='default'){
+    let target=path.join(base,'Projects');
+    if(action==='choose'){
+      const selected=await dialog.showOpenDialog(window,{title:'选择空文件夹或已有项目库',properties:['openDirectory','createDirectory']});
+      if(selected.canceled)return;
+      target=selected.filePaths[0];
+    }
+    try{await checkLibrary(target,action==='choose');}
+    catch{throw new Error('请选择可写的空文件夹，或已有的 seiko 项目库');}
+    const next={...config,root:target};
+    await writeWorkspace(base,next,'library');
+    config=next;
+    mediaTokens.clear();
+    return;
+  }
+  const root=config.root;
+  await checkLibrary(root);
+  if(action==='reveal'){
+    const error=await shell.openPath(id?await projectFolder(root,id):root);
+    if(error)throw new Error(error);
+    return;
+  }
+  if(action==='trash'){
+    const song=await readSong(root,id);
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到废纸篓'],defaultId:0,cancelId:0,
+      message:'将「'+song.projectName+'」移到废纸篓？',detail:'整个项目文件夹及其中的文件都会移入废纸篓。文件夹外的原视频和成片不受影响。'});
+    if(answer.response===1)await shell.trashItem(await projectFolder(root,id));
+    return;
+  }
+  if(action==='rename'){
+    const song=await readSong(root,id);
+    await saveSong(await projectFolder(root,id),{...song,projectName:projectName(name)});
+    return;
+  }
+  if(action==='copy'){
+    const song=await readSong(root,id);
+    await createSong(root,{...song,exportRecord:null},name,await projectFolder(root,id));
+    return;
+  }
+  if(!['new','open'].includes(action))throw new Error('未知项目操作');
+  const key=action==='new'?await createSong(root,blank(),name):id;
+  const song=await readSong(root,key);
+  storage=await projectFolder(root,key);
+  state={...song,profiles:config.profiles};
   mediaTokens.clear();
+  if(state.generation?.status==='running'){
+    state.generation.status='interrupted';
+    for(const phase of state.generation.phases)if(['running','pending'].includes(phase.status))phase.status='interrupted';
+    await persist();
+  }
 }));
+async function thumbnail(folder,video){
+  try{
+    const image=await nativeImage.createThumbnailFromPath(video.path,{width:480,height:270});
+    await writeFile(path.join(folder,'cover.jpg'),image.toJPEG(78));
+  }catch{/* A missing Quick Look preview must not prevent import. */}
+}
 handle('cache:info',()=>temporaryCache(storage));
 handle('cache:clear',()=>task(async()=>{
   const info=await temporaryCache(storage);
@@ -168,9 +229,15 @@ handle('video:choose', async () => {
       signal.throwIfAborted();
       videos.push({id:randomUUID(),name:path.basename(file),path:file,metadata});
     }
-    return transaction(()=>{
+    return transaction(async()=>{
       signal.throwIfAborted();
-      state=attachVideos(state,videos);
+      const {songs,...current}=attachVideos(state,videos);
+      for(const song of songs){
+        const id=await createSong(config.root,song,songTitle(song.video.name).slice(0,100));
+        await thumbnail(await projectFolder(config.root,id),song.video);
+      }
+      state=current;
+      await thumbnail(storage,state.video);
       return publicState();
     });
   });

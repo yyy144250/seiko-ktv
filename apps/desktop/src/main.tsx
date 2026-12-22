@@ -9,15 +9,16 @@ import './review.css';
 import './style.css';
 import './workflow.css';
 import './studio.css';
+import {Library} from './Library';
 
 const empty: Workspace = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 const freshProfile: ProfileInput = {name: '', baseUrl: '', model: '', kind: 'text', apiKey: ''};
 
 function Studio(){
-  const [session,setSession]=useState(0);
-  return <App key={session} restart={()=>setSession(s=>s+1)}/>;
+  const [editing,setEditing]=useState(!window.kana);
+  return editing?<App back={()=>setEditing(false)}/>:<Library enter={()=>setEditing(true)}/>;
 }
-function App({restart}:{restart:()=>void}) {
+function App({back}:{back:()=>void}) {
   const api = window.kana;
   const [workspace, setWorkspace] = useState<Workspace>(empty);
   const [page, setPage] = useState<WorkflowPage | 'settings'>('media');
@@ -68,10 +69,10 @@ function App({restart}:{restart:()=>void}) {
     ? form.name !== savedProfile.name || form.baseUrl !== savedProfile.baseUrl || form.model !== savedProfile.model || form.kind !== savedProfile.kind
     : form.name || form.baseUrl || form.model));
   useEffect(() => {
-    const handler = (event: BeforeUnloadEvent) => { if (dirty || reviewDirty || profileDirty || busy || choosingVideo) { event.preventDefault(); event.returnValue = ''; } };
+    const handler = (event: BeforeUnloadEvent) => { if (dirty || reviewDirty || profileDirty || busy || saving || choosingVideo) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [dirty, reviewDirty, profileDirty, busy, choosingVideo]);
+  }, [dirty, reviewDirty, profileDirty, busy, saving, choosingVideo]);
   const lines = text.split('\n').filter(x => x.trim());
   const profiles = workspace.profiles;
   const selectedTextModel = profiles.find(p => p.id === textModel);
@@ -94,15 +95,18 @@ function App({restart}:{restart:()=>void}) {
     });
   }
   async function saveReview(continueToExport=false) {
-    if(!api||!review||busy)return;
+    if(!api||!review||busy)return false;
+    let success=false;
     setSaving(true);
     await action(async()=>{
       const updated=await unwrap(api.saveReview(review));
-      setWorkspace(current=>({...current,review:updated}));setReview(updated);
+      setWorkspace(current=>({...current,review:updated}));setReview(current=>current===review?updated:current&&{...current,revision:updated.revision});
+      success=true;
       setNotice('校对已保存，不需要重新运行生成任务');
       if(continueToExport)setPage('export');
     });
     setSaving(false);
+    return success;
   }
   async function exportReview(allowUnreviewed:boolean) {
     if(!api||!review||reviewDirty||busy)return;
@@ -221,26 +225,35 @@ function App({restart}:{restart:()=>void}) {
   }
   const wrongVideoCandidate = candidate?.source === 'asr' && candidate.details.videoId !== workspace.video?.id;
   const canApply = candidate && (!text.trim() || replace) && !busy && !wrongVideoCandidate;
-  async function switchSong(action:'new'|'copy'|'open',id?:string){
-    if(!api || busy || saving || choosingVideo)return;
-    if(dirty||reviewDirty||profileDirty){setError('请先保存歌词、校对或模型设置，再切换项目');return;}
-    setSaving(true);
-    try{await unwrap(api.switchProject({action,id}));restart();}
-    catch(error){fail(error);setSaving(false);}
+  const pendingSave=useRef('');
+  useEffect(()=>{
+    if(!ready||!api||busy||saving||choosingVideo||(!dirty&&!reviewDirty))return;
+    const key=JSON.stringify([workspace.revision,text,title,source,review]);
+    if(pendingSave.current===key)return;
+    const timer=setTimeout(()=>{
+      pendingSave.current=key;
+      if(dirty)void save();else void saveReview();
+    },1200);
+    return ()=>clearTimeout(timer);
+  },[ready,busy,saving,choosingVideo,dirty,reviewDirty,text,title,source,review,workspace.revision]);
+  async function goHome(){
+    if(profileDirty){setError('请先保存或取消模型设置');return;}
+    if(dirty||reviewDirty){
+      if(dirty&&!await save())return;
+      if(reviewDirty&&!await saveReview())return;
+    }
+    back();
   }
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark"><i/><i/><i/><i/><i/></span><div>seiko<small>KTV STUDIO</small></div></div>
       <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo}>
-        <legend>歌曲项目</legend>
-        <select aria-label="切换歌曲项目" value={workspace.projects?.[0].id??''} onChange={e=>switchSong('open',e.target.value)}>
-          <option value={workspace.projects?.[0].id??''}>{title||workspace.video?.name||'未命名项目'}</option>
-          {workspace.projects?.slice(1).map(p=><option key={p.id} value={p.id}>{p.title}</option>)}
-        </select>
-        <div><button onClick={()=>switchSong('new')}>＋ 新建</button><button onClick={()=>switchSong('copy')}>创建副本</button></div>
+        <button onClick={goHome}>← 我的项目</button>
+        <strong>{workspace.projectName}</strong>
+        <button onClick={()=>action(async()=>{await unwrap(api!.project({action:'reveal',id:workspace.projectId}));})}>在 Finder 中打开</button>
       </fieldset>
       <WorkflowNav page={page} hasVideo={Boolean(workspace.video)} canReview={Boolean(workspace.generation?.lines.length)&&workspace.generation?.status!=='running'&&!busy} onNavigate={navigate}/>
-      <div className="sidebar-note"><span className="dot"/> {dirty||reviewDirty||profileDirty?'有未保存的更改':'本地工作区'}</div>
+      <div className="sidebar-note"><span className="dot"/> {dirty||reviewDirty||profileDirty?'有未保存的更改':saving?'保存中…':'已保存到本机'}</div>
       <div className="build-label">开发预览 {__APP_VERSION__}</div>
     </aside>
     <main>

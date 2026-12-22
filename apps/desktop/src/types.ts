@@ -12,11 +12,12 @@ export type ReviewLine = {id:string;sourceIds?:string[];surface:string;paragraph
 export type Review = {karaoke?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;lines:ReviewLine[]};
 export type ReviewMedia = {video:string;instrumental?:string;vocals?:string};
 export type ExportRecord = {generationId:string;revision:number;name:string};
-export type Workspace = {projects?:{id:string;title:string}[];version: number; revision: number; title: string; text: string; source: string; video: {id: string; name: string; metadata?: MediaMetadata} | null; profiles: Profile[]; candidates: Candidate[]; generation?: Generation | null; review?:Review;exportRecord?:ExportRecord|null;importedSubtitles?:{format:string;warning:string}|null};
+export type Workspace = {projectId?:string;projectName?:string;version: number; revision: number; title: string; text: string; source: string; video: {id: string; name: string; metadata?: MediaMetadata} | null; profiles: Profile[]; candidates: Candidate[]; generation?: Generation | null; review?:Review;exportRecord?:ExportRecord|null;importedSubtitles?:{format:string;warning:string}|null};
 type Result<T> = {ok: true; value: T} | {ok: false; error: string};
 export type ProfileInput = {id?: string; name: string; baseUrl: string; model: string; kind: 'text' | 'audio'; apiKey: string; clearKey?: boolean};
 export interface KanaAPI {
-  switchProject(value:{action:'new'|'copy'|'open';id?:string}):Promise<Result<void>>;
+  library():Promise<Result<{root:string;items:SongCard[]}>>;
+  project(value:{action:LibraryAction;id?:string;name?:string}):Promise<Result<void>>;
   load(): Promise<Result<Workspace>>;
   saveDraft(value: {revision: number; text: string; title: string; source: string}): Promise<Result<Workspace>>;
   importText(): Promise<Result<string | null>>;
@@ -52,3 +53,6 @@ export async function unwrap<T>(promise: Promise<Result<T>>) {
   if (!result.ok) throw new Error(result.error);
   return result.value;
 }
+
+export type LibraryAction='new'|'open'|'rename'|'copy'|'trash'|'choose'|'default'|'reveal';
+export type SongCard={id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean};
