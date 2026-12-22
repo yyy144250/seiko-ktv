@@ -315,8 +315,12 @@ handle('review:refine', input=>task(async signal=>{
   if(!state.review||state.review.revision!==input.revision)throw new Error('请先保存当前校对');
   const index=state.review.lines.findIndex(line=>line.id===input.lineId),line=state.review.lines[index];
   if(!line||line.startUs===null||line.endUs===null||line.startUs>=line.endUs)throw new Error('请先填写本句大致起止时间');
-  const startUs=Math.max(0,state.review.lines[index-1]?.endUs??0,line.startUs-1_000_000);
-  const endUs=Math.min(state.video.metadata.durationUs,state.review.lines[index+1]?.startUs??state.video.metadata.durationUs,line.endUs+1_000_000);
+  // Search the whole gap between neighbors. A start that is several seconds late
+  // cannot be recovered if the window only looks one second before the current time.
+  const previousEnd=state.review.lines[index-1]?.endUs;
+  const nextStart=state.review.lines[index+1]?.startUs;
+  const startUs=Math.max(0,Number.isSafeInteger(previousEnd)?previousEnd:line.startUs-1_000_000);
+  const endUs=Math.min(state.video.metadata.durationUs,Number.isSafeInteger(nextStart)?nextStart:line.endUs+1_000_000);
   if(startUs>=endUs||endUs-startUs>60_000_000)throw new Error('请先将本句大致时间调整到 60 秒以内，且不与邻句重叠');
   const directory=path.join(storage,'refinements',randomUUID());await mkdir(directory,{recursive:true});
   let audio=path.join(storage,'generations',generation.id,'stems/vocals.wav');

@@ -89,6 +89,47 @@ def test_real_libass_layout_and_overflow(project,tmp_path):
     with pytest.raises(EngineError,match="wide"):build_layout(path)
 
 
+def test_pair_layout_and_countdown(project,tmp_path):
+    font=resource_root()/"resources/fonts/NotoSansCJKjp-Regular.otf"
+    asset=project["assets"][1];asset.update(location={"kind":"external","path":str(font)},byteSize=font.stat().st_size,sha256=digest(font))
+    second=copy.deepcopy(project["lines"][0]); second.update(id="line-next", order=1, surface="次の一行です", readings=[])
+    project["lines"].append(second)
+    project["cues"][0].update(startUs=4_000_000, endUs=6_000_000)
+    project["cues"].append({**copy.deepcopy(project["cues"][0]), "id":"cue-next", "lineId":"line-next", "startUs":8_500_000, "endUs":9_500_000})
+    project["style"].update(layout="pair", countdown=True)
+    path=tmp_path/"project.json"; path.write_text(json.dumps(project))
+    layout, script, _ = build_layout(path)
+    left, right = layout["cues"]
+    assert left["side"]=="left" and right["side"]=="right"
+    assert left["visibleStartUs"]==right["visibleStartUs"]==0
+    assert left["visibleEndUs"]==right["visibleEndUs"]==9_500_000
+    left_x=min(run["bounds"][0] for run in left["runs"])
+    right_x=min(run["bounds"][0] for run in right["runs"])
+    left_y=max(run["bounds"][1]+run["bounds"][3] for run in left["runs"])
+    right_y=max(run["bounds"][1]+run["bounds"][3] for run in right["runs"])
+    assert left_x < 960 < right_x
+    assert right_y > left_y + 20
+    assert [item["dots"] for item in layout["countdowns"]]==[4]
+    assert layout["countdowns"][0]["startUs"]==0
+    assert "\\p1" in script
+    project["lines"][0]["pairWithNext"]=False
+    path.write_text(json.dumps(project))
+    solo, _, _ = build_layout(path)
+    assert solo["cues"][0]["side"]=="center"
+    assert solo["cues"][0]["visibleEndUs"]==6_000_000
+    assert solo["cues"][1]["side"]=="center"
+    assert solo["cues"][1]["visibleStartUs"]==8_500_000
+    project["lines"][1]["paragraphBreakBefore"]=True
+    path.write_text(json.dumps(project))
+    section, _, _ = build_layout(path)
+    assert [item["lineId"] for item in section["countdowns"]]==[project["lines"][0]["id"], "line-next"]
+    assert section["cues"][1]["visibleStartUs"]==6_500_000
+    for cue in layout["cues"]:
+        for run in cue["runs"]:
+            x,y,w,h=run["bounds"]
+            assert x>=96 and x+w<=1920-96 and y>=72 and y+h<=1080-72
+
+
 def test_missing_time_and_duplicate_ids(project):
     project["cues"] = []
     with pytest.raises(EngineError,match="Every lyric"): validate(project,for_export=True)

@@ -74,6 +74,28 @@ def event(text, x, y, size, start=0, end=100, primary=None, fill_cs=None):
     return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{{{override}}}{escaped(text)}\n"
 
 
+def circle_path(radius):
+    r = float(radius)
+    k = 0.5522847498 * r
+    return (
+        f"m {2*r:.2f} {r:.2f} "
+        f"b {2*r:.2f} {r+k:.2f} {r+k:.2f} {2*r:.2f} {r:.2f} {2*r:.2f} "
+        f"b {r-k:.2f} {2*r:.2f} 0.00 {r+k:.2f} 0.00 {r:.2f} "
+        f"b 0.00 {r-k:.2f} {r-k:.2f} 0.00 {r:.2f} 0.00 "
+        f"b {r+k:.2f} 0.00 {2*r:.2f} {r-k:.2f} {2*r:.2f} {r:.2f}"
+    )
+
+
+def drawing(path, x, y, start, end, primary="#FFFFFFFF", outline="#000000FF", border=2):
+    rgba = color(primary)
+    stroke = color(outline)
+    override = (
+        f"\\an7\\pos({x:.3f},{y:.3f})\\p1\\bord{border:.3f}"
+        f"\\1c&H{rgba[4:]}&\\1a&H{rgba[2:4]}&\\3c&H{stroke[4:]}&\\3a&H{stroke[2:4]}&"
+    )
+    return f"Dialogue: 1,{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{{{override}}}{path}\n"
+
+
 class AssRenderer:
     def __init__(self, font_path, family="Noto Sans CJK JP"):
         library = libass_path()

@@ -125,6 +125,7 @@
         "order": {"$ref": "#/$defs/integer"},
         "surface": {"type": "string", "minLength": 1},
         "paragraphBreakBefore": {"type": "boolean"},
+        "pairWithNext": {"type": "boolean", "description": "When subtitle layout is pair, show this line with the following line. False keeps this line alone."},
         "source": {"$ref": "#/$defs/source"},
         "status": {"enum": ["draft", "reviewed"]},
         "readings": {"type": "array", "items": {"$ref": "#/$defs/readingSpan"}},
@@ -170,7 +171,9 @@
         "safeMarginXPx": {"type": "number", "minimum": 0},
         "safeMarginYPx": {"type": "number", "minimum": 0},
         "maxLines": {"type": "integer", "minimum": 1, "maximum": 2},
-        "alignment": {"const": "bottom-center"}
+        "alignment": {"const": "bottom-center"},
+        "layout": {"enum": ["single", "pair"], "description": "single centers one lyric. pair shows the earlier line on the left and the next line lower on the right."},
+        "countdown": {"type": "boolean", "description": "Draw extinguishing dots before a line when singing resumes after a pause."}
       }
     },
     "exportPreferences": {

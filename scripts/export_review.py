@@ -40,7 +40,11 @@ def build_project(snapshot, directory):
         asset('instrumental','instrumental',audio,duration,'generated')
         project['exportPreferences']['audioAssetId']='instrumental'
     scale=timeline['displayHeight']/1080
-    project['style'].update(mode=review['mode'],canvasWidth=timeline['displayWidth'],canvasHeight=timeline['displayHeight'],fontAssetId='font',
+    layout=review.get('layout','single')
+    if layout not in ('single','pair'):
+        raise EngineError('INPUT_INVALID','字幕排列无效')
+    project['style'].update(mode=review['mode'],layout=layout,countdown=bool(review.get('countdown',False)),
+        canvasWidth=timeline['displayWidth'],canvasHeight=timeline['displayHeight'],fontAssetId='font',
         fontSizePx=56*scale,rubySizePx=26*scale,rubyGapPx=8*scale,lineGapPx=18*scale,outlinePx=3*scale,safeMarginXPx=96*scale,safeMarginYPx=72*scale)
     original={line['id']:line for line in snapshot['generation']['lines']}
     # Older frozen export snapshots predate lead-in and retain their zero shift.
@@ -60,6 +64,7 @@ def build_project(snapshot, directory):
             manual=edited or not any(all(old.get(k)==r[k] for k in ('start','end','reading')) for old in prior.get('readings',[]))
             readings.append({'id':f'reading-{i}-{j}',**r,'source':provenance('manual' if manual else 'dictionary',manual),'confirmed':confirmed,'locked':confirmed})
         project['lines'].append({'id':line['id'],'order':i,'surface':line['surface'],'paragraphBreakBefore':line['paragraphBreakBefore'],
+          'pairWithNext':i+1<len(review['lines']) and line.get('pairWithNext', True) is not False,
           'readings':readings,'status':'reviewed' if confirmed else 'draft','issues':[] if confirmed else ['review-required'],
           'source':provenance('manual' if edited else 'file',edited)})
         manual_time=display[i]['startUs'] != line['startUs'] or any(line[k]!=prior.get('timing',{}).get(k) for k in ('startUs','endUs'))
@@ -94,7 +99,7 @@ if __name__=='__main__':
     try: main()
     except (EngineError,ValueError,OSError) as error:
         # A structured, bounded user-facing diagnostic without traceback/credentials.
-        message={'LAYOUT_OVERFLOW':'字幕过长或注音过宽，请缩短该句或调整读音后重试',
+        message={'LAYOUT_OVERFLOW':'字幕在当前排列下放不下。可缩短该句、调整读音，或把过长的一句改成单独一行后重试',
                  'OUTPUT_EXISTS':'目标视频或字幕文件已存在，请选择新文件名'}.get(getattr(error,'code',''),str(error))
         print(json.dumps({'userError':message[:400]},ensure_ascii=False),file=sys.stderr)
         sys.exit(1)

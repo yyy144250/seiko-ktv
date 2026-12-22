@@ -34,6 +34,14 @@ test('legacy review migration advances revision once and preserves old export sn
   assert.equal(migrated.revision,1);assert.equal(migrated.leadInMs,300);
   state.review=migrated;assert.equal(openReview(state,'generation').revision,1);
 });
+test('pair layout and countdown save without changing lyric times',()=>{
+  const state=fixture();state.review=openReview(state,'generation');
+  assert.equal(state.review.layout,'pair');assert.equal(state.review.countdown,true);
+  const saved=validateReview(state,{...state.review,layout:'single',countdown:false});
+  assert.equal(saved.layout,'single');assert.equal(saved.countdown,false);
+  assert.deepEqual(saved.lines,state.review.lines);
+  assert.throws(()=>validateReview(state,{...state.review,layout:'stacked'}));
+});
 test('stale results and revision conflicts cannot mutate or export current work',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.throws(()=>validateReview(state,{...state.review,revision:4}));

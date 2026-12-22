@@ -1,13 +1,18 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {GeneratedLine,Review,ReviewLine,ReviewMedia} from './types';
 import {displayRanges,leadInMs} from '../shared/timing.mjs';
+import {countdownEligible,countdownOn,countdownState,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {WaveformTimeline} from './WaveformTimeline';
 
-function KaraokeControl({review,disabled,onChange}:{review:Review;disabled:boolean;onChange:(review:Review)=>void}) {
-  return <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.karaoke}
-    onChange={e=>onChange({...review,karaoke:e.target.checked})}/>
-    KTV 渐进变色（按句内文字组均分时长，非逐字听写）</label>;
+function styleSummary(review:Review) {
+  return [
+    stageLayout(review)==='pair'?'左右双句':'单句居中',
+    review.mode==='ruby'?'汉字上方平假名':'括号平假名',
+    review.karaoke?'渐进变色':'不变色',
+    countdownOn(review)?'倒计时圆点':'无倒计时',
+    leadInMs(review.leadInMs)===0?'不提前':`提前 ${(leadInMs(review.leadInMs)/1000).toFixed(1)} 秒`,
+  ].join(' · ');
 }
 
 function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];position:number}) {
@@ -34,11 +39,64 @@ function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];p
   })}</>;
 }
 
-function LeadInControl({review,disabled,onChange}:{review:Review;disabled:boolean;onChange:(review:Review)=>void}) {
-  return <div className="lead-in-control"><label className="label" htmlFor="subtitle-lead-in">字幕提前出现</label>
-    <select id="subtitle-lead-in" disabled={disabled} value={leadInMs(review.leadInMs)} onChange={e=>onChange({...review,leadInMs:Number(e.target.value)})}>
-      {[0,100,200,300,400,500,800,1000,1500].map(ms=><option key={ms} value={ms}>{ms===0?'不提前':`提前 ${(ms/1000).toFixed(1)} 秒`}{ms===300?'（默认）':''}</option>)}
-    </select><p className="help">只提前出现，结束时间不变。遇到紧邻的上一句，会缩短提前量以避免重叠；预览和导出使用同一设置。</p></div>;
+function StageControl({review,disabled,onChange,listen,media,volume,muted,position,onListen,onVolume,onMuted}:{
+  review:Review;disabled:boolean;onChange:(review:Review)=>void;
+  listen:'original'|'instrumental'|'vocals';media:ReviewMedia|null;volume:number;muted:boolean;position:number;
+  onListen:(value:'original'|'instrumental'|'vocals')=>void;onVolume:(value:number)=>void;onMuted:(value:boolean)=>void;
+}) {
+  const layout=stageLayout(review);
+  return <section className="stage-bar" aria-label="画面设置">
+    <div className="stage-bar-head"><strong>画面设置</strong><span>改完直接看上方画面</span></div>
+    <div className="stage-grid">
+      <div><span className="label">字幕排列</span><div className="seg" role="group" aria-label="字幕排列">
+        <button type="button" className={layout==='pair'?'on':''} disabled={disabled} aria-pressed={layout==='pair'} onClick={()=>onChange({...review,layout:'pair'})}>左右双句</button>
+        <button type="button" className={layout==='single'?'on':''} disabled={disabled} aria-pressed={layout==='single'} onClick={()=>onChange({...review,layout:'single'})}>单句居中</button>
+      </div></div>
+      <div><span className="label">注音样式</span><div className="seg" role="group" aria-label="注音样式">
+        <button type="button" className={review.mode==='ruby'?'on':''} disabled={disabled} aria-pressed={review.mode==='ruby'} onClick={()=>onChange({...review,mode:'ruby'})}>上方平假名</button>
+        <button type="button" className={review.mode==='parentheses'?'on':''} disabled={disabled} aria-pressed={review.mode==='parentheses'} onClick={()=>onChange({...review,mode:'parentheses'})}>括号平假名</button>
+      </div></div>
+    </div>
+    <div className="stage-toggles">
+      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.karaoke} onChange={e=>onChange({...review,karaoke:e.target.checked})}/>渐进变色</label>
+      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={countdownOn(review)} onChange={e=>onChange({...review,countdown:e.target.checked})}/>倒计时圆点</label>
+    </div>
+    <div className="stage-grid">
+      <label className="stage-field">字幕提前<select id="subtitle-lead-in" disabled={disabled} value={leadInMs(review.leadInMs)} onChange={e=>onChange({...review,leadInMs:Number(e.target.value)})}>
+        {[0,100,200,300,400,500,800,1000,1500].map(ms=><option key={ms} value={ms}>{ms===0?'不提前':`提前 ${(ms/1000).toFixed(1)} 秒`}{ms===300?'（默认）':''}</option>)}
+      </select></label>
+      <label className="stage-field">试听音轨<select id="listen-track" value={listen} onChange={e=>onListen(e.target.value as typeof listen)}>
+        <option value="original">原声</option>{media?.instrumental&&<option value="instrumental">伴奏</option>}{media?.vocals&&<option value="vocals">人声</option>}
+      </select></label>
+    </div>
+    <div className="stage-listen"><label htmlFor="preview-volume">音量</label><input id="preview-volume" type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>onVolume(Number(e.target.value))}/><button type="button" onClick={()=>onMuted(!muted)}>{muted?'开启声音':'静音'}</button><span>{position.toFixed(2)} 秒</span></div>
+    <p className="help">左右双句时左边是上一句、右边偏下一句。倒计时单独占一行，出现时歌词已经在画面上，方便提前准备。圆点只出现在第一句，以及新段落或较长间奏后的第一句。</p>
+  </section>;
+}
+function LineView({line,mode,karaoke,position}:{line:ReviewLine;mode:Review['mode'];karaoke:boolean;position:number}) {
+  const now=position*1e6;
+  if(karaoke&&line.startUs!==null&&line.endUs!==null&&now>=line.startUs&&now<line.endUs)return <SingingLine line={line} mode={mode} position={position}/>;
+  const sung=karaoke&&line.endUs!==null&&now>=line.endUs;
+  return <span className={sung?'sung-line':undefined}><LyricRuby line={line} mode={mode}/></span>;
+}
+function StagePreview({review,lines,ranges,position}:{review:Review;lines:ReviewLine[];ranges:{startUs:number|null;endUs:number|null}[];position:number}) {
+  const layout=stageLayout(review), now=position*1e6;
+  const countdown=countdownOn(review);
+  const shown=visibleIndexes(lines,ranges,now,layout,countdown);
+  const dots=countdownState(lines,now,countdown,layout);
+  if(!shown.length&&!dots)return null;
+  const group=pairGroups(lines,layout).find(item=>item.some(index=>shown.includes(index)))||shown;
+  const paired=group.length===2;
+  const left=paired?lines[group[0]]:undefined;
+  const right=paired?lines[group[1]]:undefined;
+  const single=!paired?lines[group[0]]:undefined;
+  return <div className={'subtitle-overlay'+(paired?' pair':'')}>
+    {dots&&<div className="countdown-row" aria-hidden="true"><div className={'countdown-dots '+dots.side}>{Array.from({length:dots.remaining},(_,i)=><i key={i}/>)}</div></div>}
+    {paired?<>
+      <div className="pair-left">{left&&<LineView line={left} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}</div>
+      <div className="pair-right">{right&&<LineView line={right} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}</div>
+    </>:single&&<LineView line={single} mode={review.mode} karaoke={!!review.karaoke} position={position}/>}
+  </div>;
 }
 function seconds(us:number|null) {return us===null?'未设置':`${(us/1e6).toFixed(2)} 秒`;}
 
@@ -82,8 +140,6 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
     l.timing?.issues?.includes('long-line-review')?'演唱超过 20 秒':''])),[generated]);
   const audible=listen==='original'?undefined:media?.[listen];
   const ranges=displayRanges(review.lines,review.leadInMs);
-  const activeIndex=ranges.findIndex(l=>l.startUs!==null&&l.endUs!==null&&position*1e6>=l.startUs&&position*1e6<l.endUs);
-  const activeLine=activeIndex<0?undefined:review.lines[activeIndex];
   function updateLine(patch:Partial<ReviewLine>){onChange({...review,lines:review.lines.map((l,i)=>i===index?{...l,...patch,confirmed:patch.confirmed??false}:l)});}
   function seek(seconds:number){if(video.current)video.current.currentTime=Math.max(0,Math.min(seconds,duration/1e6));if(audio.current)audio.current.currentTime=Math.max(0,seconds);}
   function select(index:number,jump=true){setSelected(index);setSpan(null);setReading('');setCursor(0);setLoop(false);setEditError('');if(!jump)return;const start=ranges[index].startUs;if(start!==null&&start>=0)seek(start/1e6);}
@@ -97,9 +153,9 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
     const timer=setTimeout(()=>setPlayError('视频画面加载超时。请尝试播放；若仍无画面，请确认素材可正常打开。'),15000);
     return()=>clearTimeout(timer);
   },[frameReady,media?.video]);
-  useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();if(review.karaoke)setPosition(v.currentTime);
+  useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();setPosition(v.currentTime);
     if(loop&&ranges[index]?.startUs!==null&&line?.endUs!==null&&line&&v.currentTime>=line.endUs!/1e6)seek(ranges[index].startUs!/1e6);
-  },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible,review.karaoke]);
+  },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible]);
   useEffect(()=>{
     const v=video.current,a=audio.current;if(!v||!a)return;
     if(!audible){a.pause();return;}
@@ -142,29 +198,29 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
           onLoadedData={()=>{setFrameReady(true);setBuffering(false);setPlayError('');}} onWaiting={()=>{setBuffering(true);audio.current?.pause();}} onCanPlay={()=>setBuffering(false)} onPlaying={()=>{setFrameReady(true);setBuffering(false);setPlayError('');playAudio();}}
           onError={()=>setPlayError('视频加载失败，请检查素材是否仍存在或编码是否受支持')}
           onPlay={()=>{if(audible&&audio.current){sync();audio.current.play().catch(()=>setPlayError('音轨播放失败，请重新选择音轨'));}}}
-          onPause={()=>audio.current?.pause()} onSeeked={()=>{sync();if(video.current&&!video.current.paused)playAudio();}} onSeeking={()=>{audio.current?.pause();sync();}} onVolumeChange={()=>{const v=video.current;if(!v)return;setVolume(v.volume);if(listen==='original')setMuted(v.muted);else if(!v.muted)v.muted=true;}} onRateChange={()=>{if(audio.current&&video.current)audio.current.playbackRate=video.current.playbackRate;}}
+          onPause={()=>audio.current?.pause()} onSeeked={()=>{sync();if(video.current)setPosition(video.current.currentTime);if(video.current&&!video.current.paused)playAudio();}} onSeeking={()=>{audio.current?.pause();sync();}} onVolumeChange={()=>{const v=video.current;if(!v)return;setVolume(v.volume);if(listen==='original')setMuted(v.muted);else if(!v.muted)v.muted=true;}} onRateChange={()=>{if(audio.current&&video.current)audio.current.playbackRate=video.current.playbackRate;}}
           onTimeUpdate={()=>{const v=video.current;if(!v)return;setPosition(v.currentTime);sync();if(loop&&ranges[index].startUs!==null&&line.endUs!==null&&v.currentTime>=line.endUs/1e6)seek(ranges[index].startUs!/1e6);}}/>
           {(!frameReady||buffering)&&!playError&&<div className="video-loading" role="status">{frameReady?'正在缓冲画面…':'正在加载视频画面…'}</div>}
-          {activeLine&&<div className="subtitle-overlay">{review.karaoke?<SingingLine line={activeLine} mode={review.mode} position={position}/>:<LyricRuby line={activeLine} mode={review.mode}/>}</div>}
+          <StagePreview review={review} lines={review.lines} ranges={ranges} position={position}/>
         </div>
         <audio ref={audio} src={audible} preload="metadata" onError={()=>setPlayError('生成音轨读取失败，请检查产物是否仍存在')}/>
         {playError&&<p role="alert" className="warning">{playError}</p>}
+        <div className="review-controls"><button onClick={()=>{if(ranges[index].startUs!==null)seek(ranges[index].startUs!/1e6);play();}}>播放本句</button><label className="checkbox"><input type="checkbox" checked={loop} disabled={!!issues[index]} onChange={e=>setLoop(e.target.checked)}/>循环本句</label><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button></div>
+        <StageControl review={review} disabled={busy} onChange={onChange} listen={listen} media={media} volume={volume} muted={muted} position={position}
+          onListen={value=>{setListen(value);setPlayError('');}} onVolume={setVolume} onMuted={setMuted}/>
         <WaveformTimeline durationUs={duration} position={position} lines={review.lines} selected={index}
           sourceUrl={media?.vocals||media?.video} disabled={busy}
           onSeek={seconds=>{setLoop(false);seek(seconds);}} onSelect={lineIndex=>select(lineIndex,false)}
           onDragStart={beginTimingDrag} onDrag={dragLineTimes}/>
-        <div className="review-controls"><button onClick={()=>{if(ranges[index].startUs!==null)seek(ranges[index].startUs!/1e6);play();}}>播放本句</button><label className="checkbox"><input type="checkbox" checked={loop} disabled={!!issues[index]} onChange={e=>setLoop(e.target.checked)}/>循环本句</label><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button></div>
         <div className="field-row"><strong>歌词列表 · {review.lines.filter(l=>l.confirmed).length}/{review.lines.length} 已确认</strong><label className="checkbox"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>仅待处理</label></div>
         <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||(!l.confirmed?(warnings.get(l.id)||'待确认'):'已确认')}</small></div></button>)}</div>
-        <KaraokeControl review={review} disabled={busy} onChange={onChange}/>
-        <details className="play-settings"><summary>试听设置与字幕提前量</summary>
-        <label className="label" htmlFor="listen-track">试听音轨</label><select id="listen-track" value={listen} onChange={e=>{setListen(e.target.value as typeof listen);setPlayError('');}}><option value="original">原声</option>{media?.instrumental&&<option value="instrumental">伴奏</option>}{media?.vocals&&<option value="vocals">人声</option>}</select>
-        <div className="review-controls"><label htmlFor="preview-volume">试听音量</label><input id="preview-volume" type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/><button onClick={()=>setMuted(!muted)}>{muted?'开启声音':'静音试听'}</button><span>{position.toFixed(2)} 秒</span></div>
-        <LeadInControl review={review} disabled={busy} onChange={onChange}/>
-        </details>
       </section>
       <section className="editor-panel line-inspector">
         <div className="field-row"><h2>第 {index+1} 句</h2><div><button disabled={!index} onClick={()=>select(index-1)}>上一句</button><button disabled={index===review.lines.length-1} onClick={()=>select(index+1)}>下一句</button></div></div>
+        {stageLayout(review)==='pair'&&index<review.lines.length-1&&<div className="line-pair-choice"><span className="label">本句显示</span><div className="seg" role="group" aria-label="本句显示">
+          <button type="button" className={pairsWithNext(review.lines,index,'pair')?'on':''} disabled={busy} aria-pressed={pairsWithNext(review.lines,index,'pair')} onClick={()=>onChange({...review,lines:review.lines.map((item,i)=>i===index?{...item,pairWithNext:true}:item)})}>与下一句左右排布</button>
+          <button type="button" className={line.pairWithNext===false?'on':''} disabled={busy} aria-pressed={line.pairWithNext===false} onClick={()=>onChange({...review,lines:review.lines.map((item,i)=>i===index?{...item,pairWithNext:false}:item)})}>本句单独一行</button>
+        </div></div>}
         <fieldset disabled={busy}>
           <label className="label" htmlFor="review-surface">歌词正文</label><textarea id="review-surface" ref={textArea} lang="ja" rows={3} value={line.surface} onSelect={()=>{
             const field=textArea.current;if(!field)return;
@@ -177,7 +233,8 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
           <div className="timing-fields"><label>演唱开始（秒）<input type="number" min="0" step="0.01" value={line.startUs===null?'':line.startUs/1e6} onChange={e=>edit({startUs:e.target.value===''?null:Math.round(Number(e.target.value)*1e6)})}/><button onClick={()=>edit({startUs:Math.round(position*1e6)})}>用当前播放位置</button></label><label>结束（秒）<input type="number" min="0" step="0.01" value={line.endUs===null?'':line.endUs/1e6} onChange={e=>edit({endUs:e.target.value===''?null:Math.round(Number(e.target.value)*1e6)})}/><button onClick={()=>edit({endUs:Math.round(position*1e6)})}>用当前播放位置</button></label></div>
           <p className="help">本句字幕：{seconds(ranges[index].startUs)}出现 → {seconds(line.endUs)}结束。{ranges[index].limited?'为保留上一句的结束时间，本句提前量已缩短。':''}</p>
           {issues[index]&&<p className="warning">{issues[index]}</p>}
-          <button disabled={dirty||busy} onClick={async()=>{const value=await onRefine(line.id);if(value)setProposal({...value,id:line.id,surface:line.surface});}}>仅重新校准本句</button><p className="help">先保存校对。使用本句大致时间及前后各一秒，复用已有音轨；候选由你决定是否应用。</p>
+          {index>0&&countdownOn(review)&&countdownEligible(review.lines,index)&&line.startUs!==null&&review.lines[index-1].endUs!==null&&<p className="warning">与上一句间隔 {((line.startUs-review.lines[index-1].endUs!)/1e6).toFixed(2)} 秒，开唱前会出现倒计时。如果这里不该停顿，请重新校准本句开始时间。</p>}
+          <button disabled={dirty||busy} onClick={async()=>{const value=await onRefine(line.id);if(value)setProposal({...value,id:line.id,surface:line.surface});}}>仅重新校准本句</button><p className="help">先保存校对。在上一句结束到下一句开始之间重新对齐本句，复用已有音轨；候选由你决定是否应用。</p>
           {proposal?.id===line.id&&proposal.surface===line.surface&&<div className="notice"><span>时间候选：{seconds(proposal.startUs)} → {seconds(proposal.endUs)}{proposal.issues.length?' · 仍需听音校对':''}</span><button onClick={()=>{edit({startUs:proposal.startUs,endUs:proposal.endUs});setProposal(null);}}>应用时间候选</button><button onClick={()=>setProposal(null)}>暂不使用</button></div>}
           <h3>汉字读音</h3>{line.readings.map((r,i)=><div className="reading-row" key={i}><span>{Array.from(line.surface).slice(r.start,r.end).join('')}</span><input aria-label={`读音 ${i+1}`} value={r.reading} onChange={e=>edit({readings:line.readings.map((x,j)=>j===i?{...x,reading:e.target.value}:x)})}/><button onClick={()=>edit({readings:line.readings.filter((_,j)=>j!==i)})}>移除</button></div>)}
           <div className="reading-row"><span>{span?Array.from(line.surface).slice(span.start,span.end).join(''):'先选中文字'}</span><input aria-label="新增平假名" placeholder="平假名" value={reading} onChange={e=>setReading(e.target.value)}/><button disabled={!span||!reading.trim()} onClick={()=>{if(!span)return;edit({readings:[...line.readings.filter(r=>r.end<=span.start||r.start>=span.end),{...span,reading:reading.trim()}].sort((a,b)=>a.start-b.start)});setReading('');}}>添加/替换</button></div>
@@ -199,12 +256,13 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
   const [allow,setAllow]=useState(false);
   useEffect(()=>setAllow(false),[review]);
   const missing=review.lines.filter(l=>!l.confirmed).length,invalid=timeIssues(review,duration).filter(Boolean).length;
-  return <><section className="page-heading"><div><p className="eyebrow">STEP 05 · EXPORT</p><h1>导出字幕视频</h1><p>确认注音样式与音轨，选择新的文件名保存成片。</p></div><button onClick={onBack}>← 返回校对</button></section>
+  return <><section className="page-heading"><div><p className="eyebrow">STEP 05 · EXPORT</p><h1>导出字幕视频</h1><p>画面样式已在校对页确认。这里选择输出音轨，并保存成片。</p></div><button onClick={onBack}>← 返回校对</button></section>
     <section className="editor-panel export-form"><fieldset disabled={busy}>
-      <KaraokeControl review={review} disabled={busy} onChange={onChange}/>
-      <label className="label" htmlFor="export-style">注音样式</label><select id="export-style" value={review.mode} onChange={e=>onChange({...review,mode:e.target.value as Review['mode']})}><option value="ruby">汉字上方显示平假名</option><option value="parentheses">汉字后括号显示平假名</option></select>
-      {review.lines[0]&&<div className="ruby-preview"><LyricRuby line={review.lines[0]} mode={review.mode}/></div>}
-      <LeadInControl review={review} disabled={busy} onChange={onChange}/>
+      <div className="export-style-summary"><span className="label">当前画面</span><strong>{styleSummary(review)}</strong><button type="button" onClick={onBack}>返回校对修改画面</button></div>
+      {review.lines[0]&&<div className={'ruby-preview'+(stageLayout(review)==='pair'?' pair-sample':'')}>
+        <div><LyricRuby line={review.lines[0]} mode={review.mode}/></div>
+        {stageLayout(review)==='pair'&&review.lines[1]&&<div className="pair-right"><LyricRuby line={review.lines[1]} mode={review.mode}/></div>}
+      </div>}
       <label className="label" htmlFor="export-audio">输出音轨</label><select id="export-audio" value={review.audio} onChange={e=>onChange({...review,audio:e.target.value as Review['audio']})}><option value="original">原声（包含人声）</option>{hasInstrumental&&<option value="instrumental">生成的伴奏（去除人声）</option>}</select>
       <p className="help">保留原视频尺寸与全长，输出 H.264 / AAC MP4。使用同一份校对快照生成 ASS 和布局记录。</p>
       <p>{review.lines.length} 句 · {missing} 句尚未确认 · {invalid} 句时间问题</p>

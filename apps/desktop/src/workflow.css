@@ -35,8 +35,10 @@
 .generation-options{border:0;padding:0;margin:16px 0 0;min-width:0}
 .generation-options legend{font-size:16px;font-weight:700;margin-bottom:8px}
 .phase-list{list-style:none;padding:0;margin:12px 0}
-.phase-list li{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #f0d7e4;font-size:12px}
-.phase-list p{width:100%;margin:0;font-size:11px}
+.phase-list li{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #f0d7e4;font-size:12px;min-width:0}
+.phase-list p{width:100%;margin:0;font-size:11px;overflow-wrap:anywhere}
+.review-panel h2,.review-panel p,.review-panel .help{overflow-wrap:anywhere}
+.review-panel>button,.review-panel .full{max-width:100%;white-space:normal}
 .phase-failed,.phase-cancelled{background:#ffe8ee;color:#c24b6d}
 .phase-running{background:#dcf8ee}
 .generated-results{margin-top:24px}

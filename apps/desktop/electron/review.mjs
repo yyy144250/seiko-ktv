@@ -12,9 +12,14 @@ export function requireCurrentGeneration(state, id) {
 export function openReview(state, id) {
   const generation = requireCurrentGeneration(state, id);
   const existing = state.review?.generationId === id ? state.review : state.reviewHistory?.[id];
-  if (existing) return {...existing, leadInMs:leadInMs(existing.leadInMs), revision:existing.revision+(existing.leadInMs===undefined?1:0)};
-  return {generationId:id, revision:0, mode:'ruby', leadInMs:leadInMs(), audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
-    lines:generation.lines.map(l=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore,
+  if (existing) {
+    const layout = existing.layout === 'single' || existing.layout === 'pair' ? existing.layout : 'pair';
+    const countdown = typeof existing.countdown === 'boolean' ? existing.countdown : true;
+    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown;
+    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, revision:existing.revision+(migrated?1:0)};
+  }
+  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, leadInMs:leadInMs(), audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
+    lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
       readings:(l.readings || []).map(r=>({start:r.start, end:r.end, reading:r.reading})),
       startUs:Number.isSafeInteger(l.timing?.startUs) ? l.timing.startUs : null,
       endUs:Number.isSafeInteger(l.timing?.endUs) ? l.timing.endUs : null, confirmed:false})),
@@ -24,6 +29,10 @@ export function validateReview(state, input) {
   const generation = requireCurrentGeneration(state, input?.generationId);
   if (!state.review || input.revision !== state.review.revision) throw new Error('校对版本已更新，请重新打开校对页');
   if (!['ruby','parentheses'].includes(input.mode) || !['original','instrumental'].includes(input.audio)) throw new Error('请选择有效的注音样式和音轨');
+  if (input.layout !== undefined && !['single','pair'].includes(input.layout)) throw new Error('请选择单句居中或左右双句');
+  if (input.countdown !== undefined && typeof input.countdown !== 'boolean') throw new Error('倒计时设置无效');
+  const layout = input.layout === 'single' ? 'single' : 'pair';
+  const countdown = input.countdown !== false;
   const lead = leadInMs(input.leadInMs);
   if (input.audio==='instrumental' && !generation.artifacts.some(a=>a.name==='instrumental.wav')) throw new Error('这次任务尚未生成伴奏');
   if (!Array.isArray(input.lines) || input.lines.length > 2000) throw new Error('校对最多支持 2000 行');
@@ -49,13 +58,13 @@ export function validateReview(state, input) {
       if (!/^[\p{Script=Hiragana}\u3099\u309Aー ・]+$/u.test(reading)) throw new Error(`第 ${i+1} 行读音请填写平假名`);
       return {start:r.start,end:r.end,reading};
     });
-    const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true};
+    const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,pairWithNext:i<input.lines.length-1&&line.pairWithNext!==false,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true};
     // A changed row cannot carry an old confirmation unless the caller explicitly
     // confirms the new values in the same save (the UI clears it on every edit).
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke===true,audio:input.audio,leadInMs:lead,lines};
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke===true,layout,countdown,audio:input.audio,leadInMs:lead,lines};
 }
 export function reviewIssues(review,durationUs) {
   let previousEnd=0, previousAssEnd=0;

@@ -24,7 +24,7 @@ export function mergeLine(review, index) {
   const left=review.lines[index], right=review.lines[index+1];
   if (!left || !right) throw new Error('没有可以合并的下一句');
   const offset=Array.from(left.surface).length+1;
-  const merged={...left,surface:left.surface+' '+right.surface,endUs:right.endUs,confirmed:false,
+  const merged={...left,surface:left.surface+' '+right.surface,endUs:right.endUs,confirmed:false,pairWithNext:right.pairWithNext,
     sourceIds:[...new Set([...(left.sourceIds||[left.id]),...(right.sourceIds||[right.id])])],
     readings:[...left.readings,...right.readings.map(r=>({...r,start:r.start+offset,end:r.end+offset}))]};
   return {...review,lines:[...review.lines.slice(0,index),merged,...review.lines.slice(index+2)]};

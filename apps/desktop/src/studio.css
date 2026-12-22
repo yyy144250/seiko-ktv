@@ -1,5 +1,5 @@
 :root{--ink:#4a3550;--accent:#ff6f9c;--line:#f0d7e4;--muted:#9a7f90;background:#fff8fb;color:var(--ink)}
-main{width:100%;max-width:1440px;margin:auto;margin-top:0}
+main{width:auto;max-width:none;margin:0}
 header{height:61px;border-color:var(--line)}
 .breadcrumb,.status,p,.help,.label,.media-name,.field-row span,.mini-label,.line-timing{color:var(--muted)}
 .sidebar{padding:27px 16px 19px;background:linear-gradient(180deg,#fff,#fff4f8);color:var(--ink);border-right:1px solid var(--line);overflow:auto}
