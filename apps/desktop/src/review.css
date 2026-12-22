@@ -1,17 +1,29 @@
 .review-workspace{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(340px,1fr);gap:22px;align-items:start}
-.video-stage{position:relative;background:#111;border-radius:8px;overflow:hidden}
+.video-stage{position:relative;background:#2a2030;border-radius:18px;overflow:hidden}
 .video-stage video{width:100%;display:block;max-height:380px}
 .video-stage{min-height:180px;aspect-ratio:16/9}
 .video-stage video{height:100%;object-fit:contain}
-.video-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff;background:#1119;font-size:13px}
+.video-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff;background:#2a203099;font-size:13px}
 .subtitle-overlay{position:absolute;bottom:55px;left:5%;right:5%;text-align:center;color:white;font-size:18px;line-height:2;pointer-events:none;text-shadow:0 1px 3px #000,1px 0 2px #000,-1px 0 2px #000}
 .subtitle-overlay rt{font-size:10px}
+.wave-timeline{margin:14px 0 4px}
+.wave-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.wave-toolbar strong{margin-right:4px}
+.wave-toolbar span{color:var(--muted);font-size:12px;margin-right:auto}
+.wave-toolbar button{padding:6px 12px;font-size:12px}
+.wave-overview,.wave-detail{display:block;width:100%;border:1px solid #f0d7e4;background:#fff5f9;cursor:pointer}
+.wave-overview{height:36px;border-radius:12px 12px 0 0}
+.wave-detail{height:88px;border-top:0}
+.wave-cues{position:relative;height:46px;border:1px solid #f0d7e4;border-top:0;border-radius:0 0 12px 12px;background:#fff;overflow:hidden;touch-action:none}
+.wave-cue{position:absolute;top:7px;bottom:7px;padding:0 8px;border-radius:10px;background:#ffd6e6;color:#8a3d5c;overflow:hidden;white-space:nowrap;pointer-events:none;display:flex;align-items:center}
+.wave-cue span{overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:700}
+.wave-cue.selected{background:#ff6f9c;color:#fff;box-shadow:0 4px 10px #ff6f9c44;border-left:3px solid #fff;border-right:3px solid #fff}
 .review-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:16px 0}
 .review-line-list{max-height:360px;overflow:auto;margin-top:10px}
-.review-line-list button{display:flex;width:100%;text-align:left;gap:12px;border-radius:0;border:0;border-bottom:1px solid #e2e9de;line-height:1.7;background:#fff}
-.review-line-list button.selected{background:#e6f0e4;border-left:3px solid #426644}
-.review-line-list button>span{font-size:11px;color:#83917c;width:24px;flex:none}
-.review-line-list small{display:block;color:#84907c;font-size:11px}
+.review-line-list button{display:flex;width:100%;text-align:left;gap:12px;border-radius:0;border:0;border-bottom:1px solid #f0d7e4;line-height:1.7;background:#fff}
+.review-line-list button.selected{background:#ffe4ef;border-left:3px solid #ff6f9c}
+.review-line-list button>span{font-size:11px;color:#c08aa0;width:24px;flex:none}
+.review-line-list small{display:block;color:#b08a9c;font-size:11px}
 .line-inspector fieldset{border:0;padding:0;margin:0;min-width:0}
 .line-inspector .field-row button{padding:6px 10px;font-size:11px}
 .timing-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0;font-size:12px}
@@ -19,6 +31,10 @@
 .timing-fields button{font-size:10px;padding:7px}
 .reading-row{display:grid;grid-template-columns:minmax(50px,.7fr) minmax(60px,1fr) auto;gap:8px;align-items:center;margin:10px 0;font-size:12px}
 .reading-row button{font-size:10px;padding:7px}
-.ruby-preview{padding:22px 14px;background:#eef3ec;border-radius:7px;margin:18px 0;font-size:20px;line-height:2.1;overflow-wrap:anywhere}
-.ruby-preview rt{font-size:11px;color:#496a42}
+.ruby-preview{padding:14px 12px;background:#fff0f6;border-radius:16px;margin:10px 0 12px;font-size:20px;line-height:2.1;overflow-wrap:anywhere}
+.export-form .label{margin:12px 0 6px}
+.export-form .help{margin:6px 0 10px}
+.export-form .checkbox{margin:10px 0}
+.export-form .primary{margin-top:8px}
+.ruby-preview rt{font-size:11px;color:#d44878}
 @media(max-width:1100px){.review-workspace{grid-template-columns:1fr}.subtitle-overlay{font-size:22px}.video-stage video{max-height:420px}}

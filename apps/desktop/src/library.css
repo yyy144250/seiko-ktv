@@ -1,37 +1,49 @@
-.catalog header{background:#fff;height:80px;padding:0 5%;color:var(--ink)}
+.catalog header{background:#fff9fc;height:84px;padding:0 5%;color:var(--ink);border-bottom:1px solid var(--line)}
 .catalog .brand{padding:0}
 .location,.collection-title,.name-layer form>div{display:flex;align-items:center;gap:12px}
 .location details{position:relative}
 .location summary{cursor:pointer;padding:10px;font-size:13px}
-.location details>div,.name-layer form{background:white;border-radius:16px;box-shadow:0 12px 50px #16162524;padding:26px}
+.location details>div,.name-layer form{background:white;border-radius:24px;box-shadow:0 16px 40px #ffb6d033;padding:26px;border:1px solid #f4d5e3}
 .location details>div{position:absolute;top:45px;right:0;width:335px;z-index:2;font-size:14px;overflow-wrap:anywhere}
 .location p,.name-layer p{font-size:12px;margin:10px 0 16px}
 .location button+button{margin-left:8px}
 .collection{width:90%;margin:44px auto;max-width:1440px}
 .collection-title{margin-bottom:26px}
 .collection-title h1{margin:0 auto 0 0}
-.collection-title small{font-size:16px;font-weight:400;color:#787884}
+.collection-title small{font-size:16px;font-weight:400;color:#c08aa0}
 .collection-title input{width:230px}
 .song-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:22px}
-.song-grid article{min-width:0;background:white;overflow:hidden;border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 6px #2221}
-.open-song{width:100%;padding:0;display:block;border:0;text-align:left}
+.song-grid article{min-width:0;background:white;overflow:hidden;border:1px solid #f4d5e3;border-radius:24px;box-shadow:0 10px 24px #ffb6d01a}
+.open-song{width:100%;padding:0;display:block;border:0;text-align:left;border-radius:0}
 .open-song strong,.open-song small{display:block;margin:16px 18px 3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:17px}
 .open-song small{font-size:12px;margin:0 18px 15px;color:var(--muted)}
-.art{aspect-ratio:2.05;display:grid;align-items:center;position:relative;overflow:hidden;background:linear-gradient(125deg,#e4513e,#ffa475);color:#fff}
+.art{aspect-ratio:2.05;display:grid;align-items:center;position:relative;overflow:hidden;background:linear-gradient(125deg,#ff8fb3,#ffd0a8);color:#fff}
 .art img{width:100%;height:100%;object-fit:cover;position:absolute}
-.art b{margin-left:12%;font:600 60px serif}
-.art span{position:absolute;bottom:12px;right:12px;padding:5px 10px;background:#1a1a22cb;border-radius:7px;font-size:11px}
+.art b{margin-left:12%;font:700 60px "Hiragino Maru Gothic ProN",serif}
+.art span{position:absolute;bottom:12px;right:12px;padding:5px 10px;background:#ffffffd9;color:#d44878;border-radius:999px;font-size:11px}
 .art .disc{height:135%;right:9%;top:-17%}
-.tone1{background:linear-gradient(130deg,#414c78,#94a3db)}
-.tone2{background:linear-gradient(130deg,#166563,#6dbf9d)}
-.tone3{background:linear-gradient(130deg,#8d5069,#e8a797)}
-.tone4{background:linear-gradient(130deg,#95642b,#ffbf60)}
+.tone1{background:linear-gradient(130deg,#8fd4f5,#c9b6ff)}
+.tone2{background:linear-gradient(130deg,#7ed9c0,#b8f0d8)}
+.tone3{background:linear-gradient(130deg,#ff9fbe,#ffd0e4)}
+.tone4{background:linear-gradient(130deg,#ffc978,#ffe3a8)}
 .song-grid fieldset{border-top:1px solid var(--line);display:flex;padding:5px}
-.song-grid fieldset button{flex:auto;border:none;font-size:12px;padding:9px 5px}
+.song-grid fieldset button{flex:auto;border:none;font-size:12px;padding:9px 5px;border-radius:12px}
 .song-grid fieldset button:last-child{color:var(--accent)}
-.name-layer{position:fixed;inset:0;background:#19172366;display:grid;place-items:center;z-index:3}
+.name-layer{position:fixed;inset:0;background:#ffd6e866;display:grid;place-items:center;z-index:3}
 .name-layer form{width:400px}.name-layer input{margin-top:10px}
 .name-layer form>div{justify-content:flex-end}
-.no-songs{text-align:center;padding:12vh 0}
+.no-songs{text-align:center;padding:10vh 0}
+.no-songs .empty-star{
+  width:72px;height:72px;margin:0 auto 16px;border-radius:24px;
+  display:grid;place-items:center;font-size:32px;color:#fff;
+  background:linear-gradient(160deg,#ff9fbe,#ff6f9c);
+  box-shadow:0 10px 20px #ff8fb344;
+}
 .library strong{display:block;overflow-wrap:anywhere;margin:12px 0}
 .library>button{width:100%;font-size:13px}
+@media(max-width:850px){
+  .catalog header{height:auto;min-height:84px;padding:14px 5%;display:flex;flex-wrap:wrap;gap:12px}
+  .collection-title{flex-wrap:wrap}
+  .collection-title h1{width:100%}
+  .collection-title input{width:100%}
+}

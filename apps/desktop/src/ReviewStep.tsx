@@ -2,6 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import type {GeneratedLine,Review,ReviewLine,ReviewMedia} from './types';
 import {displayRanges,leadInMs} from '../shared/timing.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
+import {WaveformTimeline} from './WaveformTimeline';
 
 function KaraokeControl({review,disabled,onChange}:{review:Review;disabled:boolean;onChange:(review:Review)=>void}) {
   return <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.karaoke}
@@ -85,7 +86,7 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
   const activeLine=activeIndex<0?undefined:review.lines[activeIndex];
   function updateLine(patch:Partial<ReviewLine>){onChange({...review,lines:review.lines.map((l,i)=>i===index?{...l,...patch,confirmed:patch.confirmed??false}:l)});}
   function seek(seconds:number){if(video.current)video.current.currentTime=Math.max(0,Math.min(seconds,duration/1e6));if(audio.current)audio.current.currentTime=Math.max(0,seconds);}
-  function select(index:number){setSelected(index);setSpan(null);setReading('');setCursor(0);setLoop(false);setEditError('');const start=ranges[index].startUs;if(start!==null&&start>=0)seek(start/1e6);}
+  function select(index:number,jump=true){setSelected(index);setSpan(null);setReading('');setCursor(0);setLoop(false);setEditError('');if(!jump)return;const start=ranges[index].startUs;if(start!==null&&start>=0)seek(start/1e6);}
   function sync(){const v=video.current,a=audio.current;if(!v||!a||!audible||a.readyState<1)return;if(Math.abs(a.currentTime-v.currentTime)>.15)a.currentTime=v.currentTime;}
   async function play(){if(!video.current)return;try{await video.current.play();}catch{setPlayError('无法播放该视频，请检查文件是否仍存在或编码是否受支持');}}
   function playAudio(){if(audible&&audio.current){sync();audio.current.play().catch(()=>setPlayError('音轨播放失败，请重新选择音轨'));}}
@@ -110,6 +111,8 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
   useEffect(()=>{const v=video.current,a=audio.current;return()=>{v?.pause();a?.pause();};},[]);
   const [undo,setUndo]=useState<Review[]>([]);
   function edit(patch:Partial<ReviewLine>){setUndo(current=>[...current.slice(-29),structuredClone(review)]);updateLine(patch);}
+  function beginTimingDrag(){setUndo(current=>[...current.slice(-29),structuredClone(review)]);}
+  function dragLineTimes(lineIndex:number,startUs:number,endUs:number){onChange({...review,lines:review.lines.map((l,i)=>i===lineIndex?{...l,startUs,endUs,confirmed:false}:l)});}
   function structural(operation:()=>Review){try{const next=operation();setUndo(current=>[...current.slice(-29),structuredClone(review)]);onChange(next);setSelected(Math.min(index,Math.max(0,next.lines.length-1)));setLoop(false);setSpan(null);setCursor(0);setEditError('');}catch(e){setEditError((e as Error).message);}}
   function undoEdit(){const previous=undo.at(-1);if(!previous)return;onChange({...previous,revision:review.revision});setSelected(Math.min(index,Math.max(0,previous.lines.length-1)));setUndo(undo.slice(0,-1));setLoop(false);}
   useEffect(()=>{
@@ -146,9 +149,10 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
         </div>
         <audio ref={audio} src={audible} preload="metadata" onError={()=>setPlayError('生成音轨读取失败，请检查产物是否仍存在')}/>
         {playError&&<p role="alert" className="warning">{playError}</p>}
-        <input className="timeline" type="range" aria-label="视频时间轴" min={0} max={duration} step={10000}
-          value={Math.round(position*1e6)} onChange={e=>{setLoop(false);seek(Number(e.target.value)/1e6);}}/>
-        <p className="help">空格 播放 / 暂停　 ↑ ↓ 切句　 I 起点　 O 终点（编辑框外）</p>
+        <WaveformTimeline durationUs={duration} position={position} lines={review.lines} selected={index}
+          sourceUrl={media?.vocals||media?.video} disabled={busy}
+          onSeek={seconds=>{setLoop(false);seek(seconds);}} onSelect={lineIndex=>select(lineIndex,false)}
+          onDragStart={beginTimingDrag} onDrag={dragLineTimes}/>
         <div className="review-controls"><button onClick={()=>{if(ranges[index].startUs!==null)seek(ranges[index].startUs!/1e6);play();}}>播放本句</button><label className="checkbox"><input type="checkbox" checked={loop} disabled={!!issues[index]} onChange={e=>setLoop(e.target.checked)}/>循环本句</label><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button></div>
         <div className="field-row"><strong>歌词列表 · {review.lines.filter(l=>l.confirmed).length}/{review.lines.length} 已确认</strong><label className="checkbox"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>仅待处理</label></div>
         <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||(!l.confirmed?(warnings.get(l.id)||'待确认'):'已确认')}</small></div></button>)}</div>
@@ -196,7 +200,7 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
   useEffect(()=>setAllow(false),[review]);
   const missing=review.lines.filter(l=>!l.confirmed).length,invalid=timeIssues(review,duration).filter(Boolean).length;
   return <><section className="page-heading"><div><p className="eyebrow">STEP 05 · EXPORT</p><h1>导出字幕视频</h1><p>确认注音样式与音轨，选择新的文件名保存成片。</p></div><button onClick={onBack}>← 返回校对</button></section>
-    <section className="editor-panel"><fieldset disabled={busy}>
+    <section className="editor-panel export-form"><fieldset disabled={busy}>
       <KaraokeControl review={review} disabled={busy} onChange={onChange}/>
       <label className="label" htmlFor="export-style">注音样式</label><select id="export-style" value={review.mode} onChange={e=>onChange({...review,mode:e.target.value as Review['mode']})}><option value="ruby">汉字上方显示平假名</option><option value="parentheses">汉字后括号显示平假名</option></select>
       {review.lines[0]&&<div className="ruby-preview"><LyricRuby line={review.lines[0]} mode={review.mode}/></div>}
@@ -207,6 +211,6 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
       {missing>0&&<label className="checkbox"><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/>我已了解仍有未确认内容，本次使用这些候选导出</label>}
       {dirty&&<button onClick={onSave}>保存样式与校对</button>}
       <button className="primary" disabled={dirty||!review.lines.length||invalid>0||(missing>0&&!allow)} onClick={()=>onExport(allow)}>选择保存位置并导出 MP4</button>
-    </fieldset>{busy&&<p role="status">{progress||'正在导出视频…'}</p>}
+    </fieldset>{busy&&<div className="job-progress compact"><span className="spinner" aria-hidden="true"/><div><strong>{progress||'正在导出视频…'}</strong><p>导出完成前请不要关闭窗口。完成后会在 Finder 中显示文件。</p><div className="job-progress-bar" aria-hidden="true"><span/></div></div></div>}
     {lastExport&&<div className="notice"><span>已导出：{lastExport.name}{lastExport.revision!==review.revision||lastExport.generationId!==review.generationId?'（历史版本）':''}</span><button onClick={onReveal}>在 Finder 中查看</button></div>}</section></>;
 }

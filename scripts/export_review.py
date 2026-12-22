@@ -75,16 +75,17 @@ def main():
     parser.add_argument('snapshot',type=Path)
     parser.add_argument('destination',type=Path)
     parser.add_argument('--check-only',action='store_true')
+    parser.add_argument('--replace',action='store_true')
     args=parser.parse_args()
     snapshot = json.loads(args.snapshot.read_text())
     project = build_project(snapshot, args.snapshot.parent)
     review = snapshot['review']
     starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') else None
     project_path=args.snapshot.parent/'project.json'
-    with project_path.open('x') as stream: json.dump(project,stream,ensure_ascii=False,indent=2)
+    project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2))
     build_layout(project_path, vocal_starts=starts)  # Fail layout before starting the video encoder.
     if not args.check_only:
-        result=export_video(project_path,args.destination,vocal_starts=starts)
+        result=export_video(project_path,args.destination,vocal_starts=starts,replace=args.replace)
     else: result={'layoutValid':True,'lines':len(project['lines'])}
     print(json.dumps(result))
 

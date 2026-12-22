@@ -6,6 +6,20 @@ export const workflowLabels: Record<WorkflowPage, string> = {
   media: '导入 MV', lyrics: '准备歌词', processing: '生成字幕与伴奏', review:'校对预览', export:'导出视频',
 };
 
+export function JobProgress({message, elapsedMs, onCancel}: {message: string; elapsedMs: number; onCancel?: () => void}) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  return <div role="status" className="job-progress">
+    <span className="spinner" aria-hidden="true"/>
+    <div>
+      <strong>{message || '任务处理中…'}</strong>
+      <p>已用时 {clock}。处理还在继续，完成后会自动进入下一步。</p>
+      <div className="job-progress-bar" aria-hidden="true"><span/></div>
+    </div>
+    {onCancel && <button onClick={onCancel}>取消任务</button>}
+  </div>;
+}
+
 export function WorkflowNav({page, hasVideo, canReview, onNavigate}: {
   page: WorkflowPage | 'settings'; hasVideo: boolean; canReview:boolean; onNavigate: (page: WorkflowPage | 'settings') => void;
 }) {
@@ -77,9 +91,10 @@ function RubyLine({line}: {line: GeneratedLine}) {
   return <span lang="ja">{parts}</span>;
 }
 const phaseStatus: Record<string, string> = {pending:'等待', running:'处理中', succeeded:'已生成', skipped:'已跳过', failed:'失败', partial:'部分完成', 'needs-review':'待校对', cancelled:'已取消', interrupted:'已中断'};
-export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, options, onOptions, generation, onStart, onCancel, onReveal, onSave, onInspect, onLyrics, onMedia, onReview}: {
+export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, options, onOptions, generation, progress, elapsedMs, onStart, onCancel, onReveal, onSave, onInspect, onLyrics, onMedia, onReview}: {
   video: Workspace['video']; text: string; lineCount: number; dirty: boolean; busy: boolean; desktop: boolean;
   options: GenerationOptions; onOptions: (value: GenerationOptions) => void; generation?: Generation | null;
+  progress?: string; elapsedMs?: number;
   onStart: () => void; onCancel: () => void; onReveal: () => void; onSave: () => void; onInspect: () => void;
   onLyrics: () => void; onMedia: () => void; onReview:()=>void;
 }) {
@@ -98,6 +113,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
     <section className="page-heading"><div><p className="eyebrow">STEP 03 · GENERATE</p>
       <h1>生成字幕与伴奏</h1><p>确认素材与生成内容，处理结果会作为可检查的候选保存。</p></div>
       <button onClick={onLyrics}>← 返回准备歌词</button></section>
+    {busy && <JobProgress message={progress || '正在生成字幕与伴奏…'} elapsedMs={elapsedMs || 0} onCancel={onCancel}/>}
     <div className="workspace-grid">
       <section className="editor-panel">
         <h2>本次制作的素材</h2>
@@ -125,7 +141,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           {generation.error && <p className="warning">{generation.error}</p>}
           {generation.artifacts.length > 0 && <p className="help">已保存：{generation.artifacts.map(a=>a.name==='instrumental.wav'?'伴奏':'人声').join('、')}</p>}
           <button className="primary full" disabled={!desktop||busy||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在 Finder 中查看结果</button>
-          <p className="help">生成已结束。进入校对可播放视频、修改时间和读音，再保存并导出。</p>
+          <p className="help">{busy ? '正在处理当前阶段。分离和对齐可能持续几分钟，右侧状态会更新。' : '生成已结束。进入校对可播放视频、修改时间和读音，再保存并导出。'}</p>
         </> : <><p>先检查视频、歌词和处理选项，再开始生成。没有歌词时请返回上一步准备。</p><div className="next-step"><strong>已有歌词不会重新听写</strong><p>对齐会保留每句正文，只计算时间；更改样式不需要重跑音频识别。</p></div></>}
       </aside>
     </div>

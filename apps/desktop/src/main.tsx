@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
 import type { Candidate, ProfileInput, Workspace, GenerationOptions, Review, ReviewMedia, LocalModels, LyricSearch } from './types';
 import { unwrap } from './types';
-import { MediaStep, ProcessingStep, WorkflowNav, workflowLabels } from './Workflow';
+import { JobProgress, MediaStep, ProcessingStep, WorkflowNav, workflowLabels } from './Workflow';
 import type { WorkflowPage } from './Workflow';
 import {ReviewStep, ExportStep} from './ReviewStep';
 import './review.css';
@@ -10,6 +10,7 @@ import './style.css';
 import './workflow.css';
 import './studio.css';
 import {Library} from './Library';
+import {Brand} from './Brand';
 
 const empty: Workspace = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 const freshProfile: ProfileInput = {name: '', baseUrl: '', model: '', kind: 'text', apiKey: ''};
@@ -34,6 +35,8 @@ function App({back}:{back:()=>void}) {
   const [choosingVideo, setChoosingVideo] = useState(false);
   const [generationOptions, setGenerationOptions] = useState<GenerationOptions>({align: true, audio: 'separate', model: 'mlx-community/whisper-large-v3-turbo'});
   const [progress, setProgress] = useState('');
+  const [jobStarted, setJobStarted] = useState<number|null>(null);
+  const [now, setNow] = useState(Date.now());
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [candidateBase, setCandidateBase] = useState<string | null>(null);
   const [replace, setReplace] = useState(false);
@@ -62,6 +65,16 @@ function App({back}:{back:()=>void}) {
     return () => { offProgress(); offGeneration(); };
   }, []);
   useEffect(()=>{window.scrollTo(0,0);},[page]);
+  useEffect(()=>{
+    if(busy||choosingVideo){setJobStarted(current=>current??Date.now());return;}
+    setJobStarted(null);
+  },[busy,choosingVideo]);
+  useEffect(()=>{
+    if(!jobStarted)return;
+    const timer=window.setInterval(()=>setNow(Date.now()),1000);
+    return ()=>window.clearInterval(timer);
+  },[jobStarted]);
+  const elapsedMs=jobStarted?Math.max(0,now-jobStarted):0;
   const reviewDirty = !!review && JSON.stringify(review)!==JSON.stringify(workspace.review);
   const dirty = workspace.text !== text || workspace.title !== title || workspace.source !== source;
   const savedProfile = workspace.profiles.find(p => p.id === form.id);
@@ -246,7 +259,7 @@ function App({back}:{back:()=>void}) {
   }
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><span className="brand-mark"><i/><i/><i/><i/><i/></span><div>seiko<small>KTV STUDIO</small></div></div>
+      <Brand/>
       <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo}>
         <button onClick={goHome}>← 我的项目</button>
         <strong>{workspace.projectName}</strong>
@@ -261,10 +274,10 @@ function App({back}:{back:()=>void}) {
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
-      {choosingVideo && <div role="status" className="notice">{progress||'正在检测素材，请稍候…'}<button onClick={()=>action(async()=>{await unwrap(api!.cancel());})}>取消检测</button></div>}
-      {busy && page !== 'processing' && page !== 'lyrics' && <div role="status" className="notice">{progress || '任务处理中…'}<button onClick={()=>action(async()=>{await unwrap(api!.cancel());})}>取消任务</button></div>}
+      {choosingVideo && <JobProgress message={progress||'正在检测素材，请稍候…'} elapsedMs={elapsedMs} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
+      {busy && page !== 'processing' && page !== 'lyrics' && page !== 'export' && <JobProgress message={progress || '任务处理中…'} elapsedMs={elapsedMs} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onContinue={()=>setPage('lyrics')}/>
-      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
+      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
       : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <>
@@ -308,7 +321,7 @@ function App({back}:{back:()=>void}) {
               {text.trim() && <label className="checkbox"><input type="checkbox" checked={replace} onChange={e=>setReplace(e.target.checked)}/>我已检查，使用候选替换当前正文</label>}
               <button className="primary full" disabled={!canApply} onClick={()=>{setText(candidate.text);setSource(candidate.source);setReplace(false);setNotice('候选已应用到编辑区，请检查并保存草稿');}}>应用到歌词正文</button>
               <button className="text-button full" onClick={()=>setCandidate(null)}>暂不使用</button>
-            </> : <><div className="empty-symbol">あ<span>歌</span></div><p className="review-copy">手动粘贴的歌词可直接编辑。模型生成的内容会先出现在这里，由你决定是否应用。</p><div className="next-step"><strong>这一步只需准备歌词正文</strong><p>不用手动填写时间或平假名。下一步会对齐演唱、生成读音并准备伴奏，再进入校对预览。</p></div></>}
+            </> : <><div className="empty-symbol">♪<span>歌</span></div><p className="review-copy">手动粘贴的歌词可直接编辑。模型生成的内容会先出现在这里，由你决定是否应用。</p><div className="next-step"><strong>这一步只需准备歌词正文</strong><p>不用手动填写时间或平假名。下一步会对齐演唱、生成读音并准备伴奏，再进入校对预览。</p></div></>}
           </aside>
         </div>
         <div className="step-footer"><button onClick={()=>setPage('media')}>← 上一步：导入 MV</button><div><button className="primary" disabled={!ready || !workspace.video || !lines.length || busy || saving} onClick={continueToProcessing}>{saving ? '保存中…' : '保存并继续 →'}</button><p className="help">下一步：确认字幕与伴奏的生成素材{!lines.length && ' · 请先准备歌词'}</p></div></div>

@@ -1,6 +1,6 @@
 import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
 import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +16,7 @@ import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,projectName} from './library.mjs';
 import {attachVideos,songTitle} from './projects.mjs';
 
-protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true}}]);
+protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true,corsEnabled:true}}]);
 const mediaTokens = new Map();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +25,15 @@ let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path
 process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
 process.env.KANA_WORK_DIR=storage;
 if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker/_internal/native')+path.delimiter+process.env.PATH;
+else {
+  const localNative=path.join(root,'.local/native');
+  if(existsSync(path.join(localNative,'ffmpeg'))){
+    process.env.PATH=localNative+path.delimiter+process.env.PATH;
+    process.env.KANA_FFMPEG ||= path.join(localNative,'ffmpeg');
+    process.env.KANA_FFPROBE ||= path.join(localNative,'ffprobe');
+    if(existsSync(path.join(localNative,'libass.9.dylib'))) process.env.KANA_LIBASS ||= path.join(localNative,'libass.9.dylib');
+  }
+}
 mkdirSync(storage, {recursive: true, mode: 0o700});
 app.setPath('userData', storage);
 const base=storage;
@@ -84,8 +93,18 @@ async function candidate(text, source, baseText, details) {
 
 // Electron must finish evaluating the ES module before emitting ready.
 // Do not await app.whenReady() at module scope: that blocks startup.
+function applyAppIcon() {
+  if (process.platform !== 'darwin' || !app.dock) return;
+  // nativeImage only loads PNG/JPEG. The .icns file is for the packaged app bundle.
+  const iconPath = app.isPackaged ? path.join(process.resourcesPath, 'seiko.png') : path.join(root, 'resources/macos/seiko.png');
+  const image = nativeImage.createFromPath(iconPath);
+  if (!image.isEmpty()) app.dock.setIcon(image);
+}
+
 async function main() {
 await app.whenReady();
+app.setName('seiko');
+applyAppIcon();
 protocol.handle('seiko-media', async request => {
   const url=new URL(request.url);
   const file=url.hostname==='asset' && !url.search && !url.hash ? mediaTokens.get(url.pathname.slice(1)) : null;
@@ -224,7 +243,7 @@ handle('video:choose', async () => {
   return task(async signal => {
     const videos=[];
     for(const file of result.filePaths){
-      progress('正在检测素材 '+(videos.length+1)+' / '+result.filePaths.length);
+      progress('正在检测素材 '+(videos.length+1)+' / '+result.filePaths.length+'，需要逐帧读取时长，可能要十几秒…');
       const metadata=JSON.parse(await runPython('inspect_media.py',[file],signal));
       signal.throwIfAborted();
       videos.push({id:randomUUID(),name:path.basename(file),path:file,metadata});
@@ -246,7 +265,7 @@ handle('video:choose', async () => {
 handle('video:inspect', () => task(async signal => {
   if (!state.video) throw new Error('请先导入 MV');
   const video = {...state.video};
-  progress('正在检测视频和音轨…');
+  progress('正在逐帧读取视频时长和音轨，可能需要十几秒…');
   const metadata = JSON.parse(await runPython('inspect_media.py', [video.path], signal));
   signal.throwIfAborted();
   return transaction(() => {
@@ -264,7 +283,8 @@ handle('generation:start', input => task(async signal => {
       await transaction(() => { state.generation = result; });
       if (!window.isDestroyed()) window.webContents.send('generation:progress', publicGeneration(result));
       const current = result.phases.find(p => p.status === 'running');
-      progress(current ? current.label + '…' : '');
+      const hints={media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…'};
+      progress(current ? (hints[current.id]||current.label+'…') : '');
     },
   });
   return publicGeneration(result);
@@ -329,8 +349,10 @@ handle('review:media', async input => {
 handle('review:export', input => task(async signal => {
   const review=structuredClone(requireExportable(state,input));
   const generation=structuredClone(state.generation), video=structuredClone(state.video);
-  const selected=await dialog.showSaveDialog(window,{defaultPath:'seiko-subtitles.mp4',filters:[{name:'字幕视频',extensions:['mp4']}]});
-  if(selected.canceled)return null;
+  const suggested=(state.projectName||state.title||'seiko').replace(/[\\/:*?"<>|]/g,' ').trim()||'seiko';
+  const selected=await dialog.showSaveDialog(window,{defaultPath:path.join(app.getPath('downloads'),`${suggested}-字幕.mp4`),filters:[{name:'字幕视频',extensions:['mp4']}]});
+  if(selected.canceled||!selected.filePath)return null;
+  const destination=selected.filePath.toLowerCase().endsWith('.mp4')?selected.filePath:selected.filePath+'.mp4';
   signal.throwIfAborted();
   const directory=path.join(storage,'exports',randomUUID());await mkdir(directory,{recursive:true});
   const snapshot={video,review,generation:{id:generation.id,lines:generation.lines},title:state.title};
@@ -341,11 +363,12 @@ handle('review:export', input => task(async signal => {
     if(!snapshot.instrumentalSha256)throw new Error('伴奏校验记录缺失，请重新生成');
   }
   const snapshotPath=path.join(directory,'snapshot.json');await writeFile(snapshotPath,JSON.stringify(snapshot,null,2),{mode:0o600});
-  progress('正在检查字幕并导出视频，完成前请保持应用打开…');
-  await runPython('export_review.py',[snapshotPath,selected.filePath],signal);
-  const record={generationId:generation.id,revision:review.revision,path:selected.filePath};
+  progress('正在检查字幕布局，随后开始渲染成片…');
+  await runPython('export_review.py',[snapshotPath,destination,'--replace'],signal);
+  const record={generationId:generation.id,revision:review.revision,path:destination};
   await transaction(()=>{state.exportRecord=record;});
-  return {generationId:generation.id,revision:review.revision,name:path.basename(selected.filePath)};
+  shell.showItemInFolder(destination);
+  return {generationId:generation.id,revision:review.revision,name:path.basename(destination)};
 }));
 handle('review:reveal-export', () => {
   if(!state.exportRecord)throw new Error('尚未导出视频');

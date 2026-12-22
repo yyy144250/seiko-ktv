@@ -54,11 +54,11 @@ def normalized_audio(source, target, timeline, audio_index):
     run([executable("ffmpeg"), "-v", "error", "-nostdin", "-n", "-copyts", "-i", str(source), "-map", f"0:{audio_index}", "-af", filters, "-ac", "2", "-c:a", "pcm_s16le", str(target)])
 
 
-def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None):
+def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, replace=False):
     project_path, destination = Path(project_path), Path(destination).resolve()
     sidecars = [destination.with_suffix(".ass"), destination.with_suffix(".layout.json")]
     if destination.suffix.lower() != ".mp4": raise EngineError("INPUT_INVALID", "Output must have .mp4 extension")
-    if any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
+    if not replace and any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
     project = json.loads(project_path.read_text())
     layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts)
     assets = {a["id"]: a for a in project["assets"]}
@@ -112,12 +112,20 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
             raise EngineError("OUTPUT_INVALID", "Output duration differs from project")
         run([executable("ffmpeg"), "-v", "error", "-xerror", "-i", str(temporary), "-f", "null", "-"])
         # Publish the MP4 last. Hardlinks are atomic and never clobber a path
-        # that appeared after preflight. Roll back only links made by this call.
+        # that appeared after preflight. Desktop replace uses a staged file so a
+        # failed publish does not delete the previous export first.
         published = []
         try:
             for source_file, final in [(tmp/"subtitles.ass", sidecars[0]), (tmp/"layout.json", sidecars[1]), (temporary, destination)]:
                 with source_file.open("rb") as stream: os.fsync(stream.fileno())
-                os.link(source_file, final); published.append((source_file, final))
+                if replace and (final.exists() or final.is_symlink()):
+                    staged = final.with_name("." + final.name + ".seiko-new")
+                    if staged.exists() or staged.is_symlink(): staged.unlink()
+                    os.link(source_file, staged)
+                    os.replace(staged, final)
+                else:
+                    os.link(source_file, final)
+                published.append((source_file, final))
         except OSError:
             for source_file, final in reversed(published):
                 if final.exists() and os.path.samefile(source_file, final): final.unlink()

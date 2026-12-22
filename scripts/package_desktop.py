@@ -10,6 +10,16 @@ from version import synchronize
 from build_metadata import verify_worker, source_commit, require_clean, sha256
 
 ROOT=Path(__file__).resolve().parents[1]
+APP_ICON=ROOT/'resources/macos/seiko.icns'
+APP_ICON_PNG=ROOT/'resources/macos/seiko.png'
+
+def install_app_icon(resources, icon=APP_ICON, png=APP_ICON_PNG):
+    if not icon.is_file():raise SystemExit(f'Missing app icon: {icon}')
+    if not png.is_file():raise SystemExit(f'Missing dock icon: {png}')
+    shutil.copy2(icon, resources/'seiko.icns')
+    shutil.copy2(png, resources/'seiko.png')
+    leftover=resources/'electron.icns'
+    if leftover.exists():leftover.unlink()
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -44,9 +54,10 @@ def main():
     package={key:package[key] for key in ('name','version','type','main')}
     (app/'package.json').write_text(json.dumps(package,indent=2))
     shutil.copytree(worker,resources/'seiko-worker',symlinks=True)
+    install_app_icon(resources)
     with (contents/'Info.plist').open('rb') as stream:info=plistlib.load(stream)
     (contents/'MacOS'/info['CFBundleExecutable']).rename(contents/'MacOS/seiko')
-    info.update(CFBundleExecutable='seiko',CFBundleDisplayName='seiko',CFBundleName='seiko',CFBundleIdentifier='app.seiko.desktop',CFBundleShortVersionString=version,CFBundleVersion=version)
+    info.update(CFBundleExecutable='seiko',CFBundleDisplayName='seiko',CFBundleName='seiko',CFBundleIdentifier='app.seiko.desktop',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleIconFile='seiko.icns')
     with (contents/'Info.plist').open('wb') as stream:plistlib.dump(info,stream)
     build={'version':version,'tag':'v'+version,'sourceCommit':commit,'platform':'darwin','arch':'arm64',
            'builtAt':datetime.now(timezone.utc).isoformat(),'signature':'ad-hoc' if args.identity=='-' else 'Developer ID',

@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from version import synchronize, release_version
 from build_metadata import worker_source_digest, verify_worker, sha256
 from publish_release import select_draft
+from package_desktop import install_app_icon
 
 
 def fixture(tmp_path):
@@ -48,6 +49,19 @@ def test_worker_manifest_rejects_stale_sources_and_modified_executable(tmp_path)
     manifest['sourceDigest']=worker_source_digest(root);(worker/'build.json').write_text(json.dumps(manifest))
     executable.write_bytes(b'other binary')
     with pytest.raises(ValueError,match='executable changed'):verify_worker(worker,root)
+
+
+def test_macos_app_icon_replaces_electron_default(tmp_path):
+    icon=Path(__file__).resolve().parents[1]/'resources/macos/seiko.icns'
+    png=Path(__file__).resolve().parents[1]/'resources/macos/seiko.png'
+    assert icon.read_bytes()[:4]==b'icns'
+    assert png.read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
+    resources=tmp_path/'Resources';resources.mkdir()
+    (resources/'electron.icns').write_bytes(b'electron')
+    install_app_icon(resources, icon, png)
+    assert (resources/'seiko.icns').read_bytes()[:4]==b'icns'
+    assert (resources/'seiko.png').read_bytes()[:8]==b'\x89PNG\r\n\x1a\n'
+    assert not (resources/'electron.icns').exists()
 
 
 def test_release_lookup_selects_only_the_exact_draft_tag():

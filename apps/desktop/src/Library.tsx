@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {unwrap,type SongCard,type LibraryAction} from './types';
+import {Brand} from './Brand';
 import './library.css';
 
 const labels={new:'新建项目',copy:'创建副本',rename:'重命名'};
@@ -31,7 +32,7 @@ export function Library({enter}:{enter:()=>void}){
   }
   const shown=items.filter(item=>(item.name+' '+(item.video??'')).toLowerCase().includes(query.trim().toLowerCase()));
   return <div className="catalog">
-    <header><div className="brand"><span className="brand-mark"><i/><i/><i/><i/><i/></span><div>seiko<small>KTV STUDIO</small></div></div>
+    <header><Brand/>
       <div className="location"><button title={root} disabled={busy||!root} onClick={()=>run('reveal')}>在 Finder 打开项目库</button>
       <details><summary>切换位置</summary><div><strong>项目库文件夹</strong><p>{root||'未连接'}</p>
         <p>选择空文件夹或已有项目库。切换后原项目保留在原位置。</p>
@@ -45,7 +46,7 @@ export function Library({enter}:{enter:()=>void}){
       </div>
       {!form&&error&&<p className="warning" role="alert">{error}</p>}
       {busy&&<p role="status">正在处理项目…</p>}
-      {!busy&&!shown.length&&<div className="no-songs"><h2>{items.length?'没有匹配的项目':'开始制作第一首歌'}</h2><p>{items.length?'试试其他关键词':'新建项目后，导入 MV 或批量选择视频。'}</p></div>}
+      {!busy&&!shown.length&&<div className="no-songs"><div className="empty-star" aria-hidden="true">♪</div><h2>{items.length?'没有匹配的项目':'开始制作第一首歌'}</h2><p>{items.length?'试试其他关键词':'新建项目后，导入 MV 或批量选择视频。'}</p></div>}
       <div className="song-grid">{shown.map(item=><article key={item.id}>
         <button className="open-song" disabled={busy||item.broken} onClick={()=>run('open',item.id)}>
           <div className={'art tone'+(parseInt(item.id.slice(0,2),16)%5)}>
