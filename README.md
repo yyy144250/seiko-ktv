@@ -6,16 +6,14 @@
 
 ## 下载
 
-当前公开安装包仍是 **v0.2.0**，适用于 Apple Silicon Mac：
+当前版本是 **v0.3.0**，适用于 Apple Silicon Mac：
 
-- [DMG](https://github.com/yyy144250/seiko-ktv/releases/download/v0.2.0/seiko-0.2.0-macos-arm64.dmg)
-- [ZIP](https://github.com/yyy144250/seiko-ktv/releases/download/v0.2.0/seiko-0.2.0-macos-arm64.zip)
-- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.2.0)
-- [v0.2.0 说明](docs/releases/v0.2.0.md)
+- [DMG](https://github.com/yyy144250/seiko-ktv/releases/download/v0.3.0/seiko-0.3.0-macos-arm64.dmg)
+- [ZIP](https://github.com/yyy144250/seiko-ktv/releases/download/v0.3.0/seiko-0.3.0-macos-arm64.zip)
+- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.3.0)
+- [v0.3.0 说明](docs/releases/v0.3.0.md)
 
 这是开发预览版，使用本机 ad-hoc 签名，未经 Apple 公证。仓库为私有，下载需要有访问权限的 GitHub 账号。
-
-`main` 上还有 v0.2.0 之后的改动，包括波形校对、应用图标、左右双句字幕和开唱倒计时。要用这些功能，请从源码运行。
 
 ## 能做什么
 
