@@ -105,4 +105,6 @@ docs/              设计与运维说明
 
 更换分离模型只改 Provider、注册表和兼容测试；增加歌词站点只改来源适配器；逐词高亮需要新增 token timing 和布局能力，须走数据迁移；支持新平台只改运行时能力、打包和对应验收，不改核心歌词数据。
 
+平台差异集中在三处：`engine/kana_engine/models.py` 与 `apps/desktop/shared/models.mjs` 使用同一套逻辑模型 ID；`engine/kana_engine/runtime.py` 与 `apps/desktop/electron/runtime.mjs` 解析各平台的 Python、Worker 和原生库名称；`engine/kana_engine/asr.py` 把 Apple Silicon 的 MLX 与 Windows x64 的 faster-whisper 收成同一听写/对齐接口。界面、项目 JSON 和生成流程不按平台分叉。Windows 没有可用 CUDA 时，听写和对齐回退到 CPU，并把回退原因写进任务报告。
+
 不提前引入云后端、账号系统、微服务、公共插件执行环境或 GPU 服务。第一版的跨进程协议已经为后续替换计算后端保留边界。

@@ -11,6 +11,7 @@ import './workflow.css';
 import './studio.css';
 import {Library} from './Library';
 import {Brand} from './Brand';
+import {ASR_MODELS, DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
 
 const empty: Workspace = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 const freshProfile: ProfileInput = {name: '', baseUrl: '', model: '', kind: 'text', apiKey: ''};
@@ -33,7 +34,7 @@ function App({back}:{back:()=>void}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [choosingVideo, setChoosingVideo] = useState(false);
-  const [generationOptions, setGenerationOptions] = useState<GenerationOptions>({align: true, audio: 'separate', model: 'mlx-community/whisper-large-v3-turbo'});
+  const [generationOptions, setGenerationOptions] = useState<GenerationOptions>({align: true, audio: 'separate', model: DEFAULT_ASR_MODEL});
   const [progress, setProgress] = useState('');
   const [progressRatio, setProgressRatio] = useState<number|null>(null);
   const [jobStarted, setJobStarted] = useState<number|null>(null);
@@ -43,7 +44,8 @@ function App({back}:{back:()=>void}) {
   const [replace, setReplace] = useState(false);
   const [textModel, setTextModel] = useState('');
   const [audioModel, setAudioModel] = useState('local');
-  const [localModel, setLocalModel] = useState('mlx-community/whisper-large-v3-turbo');
+  const [localModel, setLocalModel] = useState(DEFAULT_ASR_MODEL);
+  const fileManager = api?.fileManager || 'Finder';
   const [allowUpload, setAllowUpload] = useState(false);
   const [instructions, setInstructions] = useState('整理日语歌词，每句一行；保留重复段，无法确定的内容不要补写。');
   const [form, setForm] = useState<ProfileInput>({...freshProfile});
@@ -57,6 +59,7 @@ function App({back}:{back:()=>void}) {
     unwrap(api.load()).then(data => {
       setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
       setPage(data.generation ? 'processing' : data.video ? 'lyrics' : 'media');
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
       if (data.candidates.length) setCandidate(data.candidates[data.candidates.length-1]);
       setTextModel(data.profiles.find(p => p.kind === 'text')?.id || '');
       setReady(true);
@@ -277,14 +280,14 @@ function App({back}:{back:()=>void}) {
       <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo}>
         <button onClick={goHome}>← 我的项目</button>
         <strong>{workspace.projectName}</strong>
-        <button onClick={()=>action(async()=>{await unwrap(api!.project({action:'reveal',id:workspace.projectId}));})}>在 Finder 中打开</button>
+        <button onClick={()=>action(async()=>{await unwrap(api!.project({action:'reveal',id:workspace.projectId}));})}>在{fileManager}中打开</button>
       </fieldset>
       <WorkflowNav page={page} hasVideo={Boolean(workspace.video)} canReview={Boolean(workspace.generation?.lines.length)&&workspace.generation?.status!=='running'&&!busy} onNavigate={navigate}/>
       <div className="sidebar-note"><span className="dot"/> {dirty||reviewDirty||profileDirty?'有未保存的更改':saving?'保存中…':'已保存到本机'}</div>
       <div className="build-label">开发预览 {__APP_VERSION__}</div>
     </aside>
     <main>
-      <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? 'macOS 桌面模式' : '浏览器界面预览'}</div></header>
+      <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? '桌面模式' : '浏览器界面预览'}</div></header>
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
@@ -316,7 +319,7 @@ function App({back}:{back:()=>void}) {
             {tab === 'video' && <div className="source-box">
               <p className="help">从当前 MV 的音轨识别歌词，不需要画面字幕。有现成歌词时，可直接粘贴后进入下一步。</p>
               <label className="label" htmlFor="audio-model">识别方式</label><select id="audio-model" value={audioModel} onChange={e=>{setAudioModel(e.target.value);setAllowUpload(false);}}><option value="local">本地识别 · 不上传音频</option>{profiles.filter(p=>p.kind==='audio').map(p=><option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}</select>
-              {audioModel==='local' ? <><select aria-label="本地识别模型" value={localModel} onChange={e=>setLocalModel(e.target.value)}><option value="mlx-community/whisper-large-v3-turbo">Whisper large-v3-turbo</option><option value="mlx-community/whisper-large-v3-mlx">Whisper large-v3</option></select><p className="help">使用已安装的本地模型。识别结果会作为待校对候选，不自动替换歌词。</p></> : <label className="checkbox"><input type="checkbox" checked={allowUpload} onChange={e=>setAllowUpload(e.target.checked)}/>本次将提取的音频发送至 {selectedAudioModel ? new URL(selectedAudioModel.baseUrl).host : '所选服务'} 进行识别</label>}
+              {audioModel==='local' ? <><select aria-label="本地识别模型" value={localModel} onChange={e=>setLocalModel(e.target.value)}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。识别结果会作为待校对候选，不自动替换歌词。</p></> : <label className="checkbox"><input type="checkbox" checked={allowUpload} onChange={e=>setAllowUpload(e.target.checked)}/>本次将提取的音频发送至 {selectedAudioModel ? new URL(selectedAudioModel.baseUrl).host : '所选服务'} 进行识别</label>}
               <button className="primary" disabled={busy || !api || !workspace.video || (audioModel!=='local'&&!allowUpload)} onClick={()=>generate('audio')}>听写歌词候选</button>
             </div>}
             <div className="field-row editor-label"><label className="label" htmlFor="lyrics">歌词正文</label><span>{lines.length} 行 · {source==='asr'?'音频识别':source==='model'?'模型候选':'手动编辑'}</span></div>
@@ -329,6 +332,7 @@ function App({back}:{back:()=>void}) {
             {candidate ? <>
               <div className="candidate-meta"><span className="badge">未校对</span><span>{candidate.source==='asr'?'音频识别':candidate.source==='website'?'网站歌词':'文本模型'}</span></div>{candidate.details.url&&<p className="help">来源：{candidate.details.url}</p>}
               {candidate.details.evidence==='title-only-unverified' && <p className="warning">这份结果仅依据歌曲信息生成，尚无音频或可靠歌词来源佐证。</p>}
+              {candidate.details.fallback && <p className="warning">{candidate.details.fallback}</p>}
               {wrongVideoCandidate && <p className="warning">这份听写未关联到当前 MV。请重新听写，或核对后手动粘贴所需内容。</p>}
               {candidateBase !== null && candidateBase !== text && <p className="warning">正文在任务开始后已变化，应用前请比较当前内容。</p>}
               <pre className="candidate-text" lang="ja">{candidate.text}</pre>
@@ -347,7 +351,7 @@ function App({back}:{back:()=>void}) {
           <label className="label" htmlFor="profile-kind">用途</label><select id="profile-kind" value={form.kind} onChange={e=>setForm({...form,kind:e.target.value as 'text'|'audio'})}><option value="text">文本模型 · 歌词草稿、整理与纠错</option><option value="audio">音频模型 · 识别视频中的演唱</option></select>
           <label className="label" htmlFor="base-url">API Base URL</label><input id="base-url" placeholder="https://your-service.example/v1" value={form.baseUrl} onChange={e=>setForm({...form,baseUrl:e.target.value})}/>
           <label className="label" htmlFor="model-name">模型名称</label><input id="model-name" placeholder="填写服务商提供的模型 ID" value={form.model} onChange={e=>setForm({...form,model:e.target.value})}/>
-          <label className="label" htmlFor="api-key">API Key <span>本机无鉴权服务可留空</span></label><input id="api-key" type="password" autoComplete="off" disabled={!api} placeholder={form.id?'留空保留原密钥；更换地址会清除旧密钥':'密钥通过 macOS 钥匙串加密保存'} value={form.apiKey} onChange={e=>setForm({...form,apiKey:e.target.value})}/>
+          <label className="label" htmlFor="api-key">API Key <span>本机无鉴权服务可留空</span></label><input id="api-key" type="password" autoComplete="off" disabled={!api} placeholder={form.id?'留空保留原密钥；更换地址会清除旧密钥':'密钥通过系统加密保存'} value={form.apiKey} onChange={e=>setForm({...form,apiKey:e.target.value})}/>
           {form.id && <label className="checkbox"><input type="checkbox" checked={form.clearKey || false} onChange={e=>setForm({...form,clearKey:e.target.checked})}/>清除已保存密钥</label>}
           <div className="form-actions"><button className="primary" disabled={saving || !api || !form.name || !form.baseUrl || !form.model} onClick={saveProfile}>保存模型配置</button>{form.id && <button onClick={()=>setForm({...freshProfile})}>取消编辑</button>}</div>
           <p className="help">保存配置不会发送歌词或视频。调用前会显示发送内容与目标服务。模型接口的真实可用性在实际请求时检查。</p>

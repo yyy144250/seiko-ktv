@@ -1,6 +1,6 @@
 import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
 import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +15,9 @@ import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 
 import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong,collectionPath,collectionOf} from './library.mjs';
 import {attachVideos,songTitle} from './projects.mjs';
+import {applyNativeRuntime} from './runtime.mjs';
+import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
+import {trashName} from '../shared/platform.mjs';
 
 protocol.registerSchemesAsPrivileged([{scheme:'seiko-media',privileges:{standard:true,secure:true,stream:true,supportFetchAPI:true,corsEnabled:true}}]);
 const mediaTokens = new Map();
@@ -24,16 +27,8 @@ const root = app.isPackaged ? process.resourcesPath : path.resolve(here, '../../
 let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
 process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
 process.env.KANA_WORK_DIR=storage;
-if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker/_internal/native')+path.delimiter+process.env.PATH;
-else {
-  const localNative=path.join(root,'.local/native');
-  if(existsSync(path.join(localNative,'ffmpeg'))){
-    process.env.PATH=localNative+path.delimiter+process.env.PATH;
-    process.env.KANA_FFMPEG ||= path.join(localNative,'ffmpeg');
-    process.env.KANA_FFPROBE ||= path.join(localNative,'ffprobe');
-    if(existsSync(path.join(localNative,'libass.9.dylib'))) process.env.KANA_LIBASS ||= path.join(localNative,'libass.9.dylib');
-  }
-}
+if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker','_internal','native')+path.delimiter+process.env.PATH;
+else applyNativeRuntime(root);
 mkdirSync(storage, {recursive: true, mode: 0o700});
 app.setPath('userData', storage);
 const base=storage;
@@ -121,7 +116,7 @@ try {
   app.exit(1);return;
 }
 window = new BrowserWindow({width: 1260, height: 860, minWidth: 950, minHeight: 660,
-  title: 'seiko', backgroundColor: '#f7f8fa',
+  title: 'seiko', backgroundColor: '#f7f8fa', icon: path.join(root, 'resources/macos/seiko.png'),
   webPreferences: {preload: path.join(here, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true}});
 window.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
 window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) event.preventDefault(); });
@@ -174,9 +169,9 @@ handle('library:action',input=>task(async()=>{
     const folder=await collectionPath(root,input.folder);
     if(folder===root)throw new Error('不能删除项目库根目录');
     const songs=(await listSongs(root)).filter(item=>item.folder===input.folder);
-    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到废纸篓'],defaultId:0,cancelId:0,
-      message:'将文件夹「'+input.folder+'」移到废纸篓？',
-      detail:songs.length?'其中的 '+songs.length+' 个项目也会一起移入废纸篓。文件夹外的原视频和成片不受影响。':'空文件夹会移入废纸篓。'});
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到'+trashName(process.platform)],defaultId:0,cancelId:0,
+      message:'将文件夹「'+input.folder+'」移到'+trashName(process.platform)+'？',
+      detail:songs.length?'其中的 '+songs.length+' 个项目也会一起移入'+trashName(process.platform)+'。文件夹外的原视频和成片不受影响。':'空文件夹会移入'+trashName(process.platform)+'。'});
     if(answer.response===1)await shell.trashItem(folder);
     return;
   }
@@ -187,8 +182,8 @@ handle('library:action',input=>task(async()=>{
   }
   if(action==='trash'){
     const song=await readSong(root,id);
-    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到废纸篓'],defaultId:0,cancelId:0,
-      message:'将「'+song.projectName+'」移到废纸篓？',detail:'整个项目文件夹及其中的文件都会移入废纸篓。文件夹外的原视频和成片不受影响。'});
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','移到'+trashName(process.platform)],defaultId:0,cancelId:0,
+      message:'将「'+song.projectName+'」移到'+trashName(process.platform)+'？',detail:'整个项目文件夹及其中的文件都会移入'+trashName(process.platform)+'。文件夹外的原视频和成片不受影响。'});
     if(answer.response===1)await shell.trashItem(await projectFolder(root,id));
     return;
   }
@@ -229,9 +224,10 @@ handle('cache:clear',()=>task(async()=>{
 }));
 handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value))));
 handle('models:install', input=>task(async signal=>{
-  if(!['mlx-community/whisper-large-v3-turbo','mlx-community/whisper-large-v3-mlx','UVR-MDX-NET-Inst_HQ_3.onnx'].includes(input.id))throw new Error('未知模型');
+  if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL)throw new Error('未知模型');
+  const modelId=input.id===SEPARATOR_MODEL?input.id:canonicalAsrModel(input.id);
   progress('正在下载并检查本地模型，首次下载可能需要几分钟…');
-  const value=await executePython(root,'manage_models.py',['install','--model',input.id],signal,{allowNetwork:true});
+  const value=await executePython(root,'manage_models.py',['install','--model',modelId],signal,{allowNetwork:true});
   return JSON.parse(value.trim().split('\n').at(-1));
 }));
 handle('draft:save', input => transaction(() => {
@@ -490,14 +486,16 @@ handle('audio:transcribe', input => task(async signal => {
   const audio = path.join(job, 'prepared/audio.wav');
   if (signal.aborted) throw new Error('任务已取消');
   if (input.profileId === 'local') {
-    if (!['mlx-community/whisper-large-v3-turbo', 'mlx-community/whisper-large-v3-mlx'].includes(input.localModel)) throw new Error('未知本地模型');
+    if (!isAsrModel(input.localModel)) throw new Error('未知本地模型');
+    const localModel = canonicalAsrModel(input.localModel);
     progress('本地模型正在识别日语演唱…');
-    await runPython('transcribe_local.py', [audio, path.join(job, 'asr'), '--model', input.localModel]);
+    await runPython('transcribe_local.py', [audio, path.join(job, 'asr'), '--model', localModel]);
     const text = cleanText(await readFile(path.join(job, 'asr/lyrics.txt'), 'utf8'));
     if (signal.aborted) throw new Error('任务已取消');
     if (!text.trim()) throw new Error('本地模型没有识别出歌词，请尝试其他模型或粘贴歌词');
+    const report = JSON.parse(await readFile(path.join(job, 'asr/report.json'), 'utf8'));
     return candidate(text, 'asr', baseText,
-      {provider: 'mlx-whisper', model: input.localModel, jobId: path.basename(job), videoName: video.name, videoId: video.id});
+      {provider: report.provider, model: localModel, jobId: path.basename(job), videoName: video.name, videoId: video.id, fallback: report.fallback || null});
   }
   const profile = state.profiles.find(p => p.id === input.profileId && p.kind === 'audio');
   if (!profile || input.allowAudioUpload !== true) throw new Error('请明确选择音频服务并确认发送音频');

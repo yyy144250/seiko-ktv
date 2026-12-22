@@ -45,7 +45,7 @@ export function Library({enter}:{enter:()=>void}){
   const shownFolders=searching?[]:folder?[]:folders;
   return <div className="catalog">
     <header><Brand/>
-      <div className="location"><button title={root} disabled={busy||!root} onClick={()=>run('reveal')}>在 Finder 打开项目库</button>
+      <div className="location"><button title={root} disabled={busy||!root} onClick={()=>run('reveal')}>在{window.kana?.fileManager || 'Finder'}打开项目库</button>
       <details><summary>切换位置</summary><div><strong>项目库文件夹</strong><p>{root||'未连接'}</p>
         <p>选择空文件夹或已有项目库。切换后原项目保留在原位置。</p>
         <button disabled={busy} onClick={()=>run('choose')}>选择文件夹…</button>

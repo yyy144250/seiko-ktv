@@ -1,5 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('kana', {
+  platform: process.platform,
+  fileManager: process.platform === 'win32' ? '文件资源管理器' : 'Finder',
   library: () => ipcRenderer.invoke('library:list'),
   project: value => ipcRenderer.invoke('library:action',value),
   load: () => ipcRenderer.invoke('workspace:load'),

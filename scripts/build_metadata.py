@@ -37,6 +37,7 @@ def verify_worker(worker, root=ROOT):
     manifest = json.loads((worker/'build.json').read_text())
     if manifest['version'] != release_version(root) or manifest['sourceDigest'] != worker_source_digest(root):
         raise ValueError('Worker build is stale; run scripts/build_engine.py --desktop')
-    if manifest['executableSha256'] != sha256(worker/'seiko-worker'):
+    executable = worker / ('seiko-worker.exe' if (worker/'seiko-worker.exe').is_file() else 'seiko-worker')
+    if manifest['executableSha256'] != sha256(executable):
         raise ValueError('Worker executable changed since build')
     return manifest

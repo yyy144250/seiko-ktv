@@ -3,13 +3,14 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { cleanText, lyricLines, textDigest } from './domain.mjs';
+import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 
-export const ALIGNMENT_MODELS = ['mlx-community/whisper-large-v3-turbo', 'mlx-community/whisper-large-v3-mlx'];
-const separatorModel = 'UVR-MDX-NET-Inst_HQ_3.onnx';
+export {SEPARATOR_MODEL as separatorModel};
+const separatorModel = SEPARATOR_MODEL;
 export function generationOptions(value) {
   if (!value || typeof value.align !== 'boolean' || !['separate', 'original'].includes(value.audio)
-      || !ALIGNMENT_MODELS.includes(value.model)) throw new Error('请选择有效的生成方式');
-  return {align: value.align, audio: value.audio, model: value.model};
+      || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
+  return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model)};
 }
 export function sameGenerationInput(result, video, text) {
   return Boolean(result && video && result.videoId === video.id && result.textDigest === textDigest(cleanText(text)));
@@ -140,7 +141,7 @@ export async function generateArtifacts({root, storage, video, text, options, si
       const aligned = path.join(directory, 'alignment');
       await runPython('align_local.py', [analysisAudio, path.join(directory, 'lyrics.json'), aligned, '--model', options.model], signal);
       const report = JSON.parse(await readFile(path.join(aligned, 'report.json'), 'utf8'));
-      result.alignmentReport = {status: report.status, issueCounts: report.issueCounts || {}};
+      result.alignmentReport = {status: report.status, issueCounts: report.issueCounts || {}, provider: report.provider, device: report.device, fallback: report.fallback || null};
       let candidates;
       try { candidates = JSON.parse(await readFile(path.join(aligned, 'candidates.json'), 'utf8')); }
       catch { throw new Error('对齐未保留全部歌词，请检查歌词版本后重试'); }
@@ -156,7 +157,9 @@ export async function generateArtifacts({root, storage, video, text, options, si
       });
       if (invalid || report.status === 'failed-validation') throw new Error('部分歌词时间无效，已保留结果与问题，不能直接用于成片');
       result.phases[3].status = 'needs-review';
-      result.phases[3].message = '已生成时间候选，歌唱对齐仍需逐句校对';
+      result.phases[3].message = report.fallback
+        ? report.fallback + '。已生成时间候选，歌唱对齐仍需逐句校对'
+        : '已生成时间候选，歌唱对齐仍需逐句校对';
     });
     signal.throwIfAborted();
     if (await hashFile(video.path) !== video.metadata.sha256) throw new Error('视频在处理期间已变化，请重新检测素材');

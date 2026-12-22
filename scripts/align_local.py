@@ -9,7 +9,9 @@ import time
 import numpy as np
 
 from kana_engine.alignment import map_aligned_lines
+from kana_engine.asr import alignment_provider, load_aligner, resolve_model_path
 from kana_engine.errors import EngineError
+from kana_engine.models import DEFAULT_ASR_MODEL
 from kana_engine.project import digest
 from kana_engine.runtime import executable, run
 
@@ -19,7 +21,7 @@ def main():
     parser.add_argument("audio", type=Path)
     parser.add_argument("lyrics", type=Path, help="TXT or ASR/source JSON candidate")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--model", default="mlx-community/whisper-large-v3-turbo")
+    parser.add_argument("--model", default=DEFAULT_ASR_MODEL)
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get('KANA_MODEL_DIR','.local/models'))/'asr')
     parser.add_argument("--asr-windows", action="store_true", help="Constrain each line to its ASR audio window; not standalone global alignment")
     args = parser.parse_args()
@@ -36,21 +38,14 @@ def main():
         raise ValueError("Expected non-empty single-line lyric occurrences")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     os.environ.setdefault("HF_HOME", str(args.cache.resolve()))
-    from huggingface_hub import snapshot_download
-    model_path = Path(args.model)
-    if not model_path.is_dir():
-        model_path = Path(snapshot_download(args.model, cache_dir=str(args.cache.resolve()),
-                                            allow_patterns=["config.json", "weights.safetensors", "weights.npz"],
-                                            local_files_only=True))
+    model_path = resolve_model_path(args.model, args.cache, download=False)
     raw = run([executable("ffmpeg"), "-v", "error", "-nostdin", "-i", str(args.audio.resolve()),
                "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
     pcm = np.frombuffer(raw, dtype="<f4").copy()
     if not len(pcm) or not np.isfinite(pcm).all():
         raise ValueError("Invalid input audio")
-    import stable_whisper
-    import mlx.core as mx
     started = time.monotonic()
-    model = stable_whisper.load_mlx_whisper(str(model_path), dtype=mx.float16)
+    model, device = load_aligner(model_path)
     # A singing spike: avoid default 3-second word cap and speech VAD trimming.
     options = {"original_split": True, "regroup": False, "remove_instant_words": False,
                "max_word_dur": None, "word_dur_factor": None, "nonspeech_skip": None,
@@ -72,7 +67,9 @@ def main():
         raise EngineError("ALIGNMENT_INCOMPLETE", "No alignment result")
     data = result.to_dict()
     (args.output/"raw.json").write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n")
-    report = {"provider": "stable-ts-mlx", "providerVersion": version("stable-ts"),
+    report = {"provider": alignment_provider(), "providerVersion": version("stable-ts"),
+              "device": device.get("device"), "computeType": device.get("compute_type"),
+              "fallback": device.get("fallback"),
               "model": args.model, "modelRevision": model_path.name,
               "modelFiles": {p.name: digest(p) for p in model_path.iterdir() if p.is_file()},
               "audioSha256": digest(args.audio), "lyricsSha256": digest(args.lyrics),

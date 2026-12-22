@@ -4,6 +4,7 @@ import json
 import plistlib
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from version import synchronize
@@ -29,6 +30,8 @@ def main():
     parser.add_argument('--dmg',action='store_true')
     parser.add_argument('--release',action='store_true',help='Require a clean commit and produce versioned release assets')
     args=parser.parse_args()
+    if sys.platform != 'darwin':
+        raise SystemExit('macOS packaging must run on macOS; use scripts/package_windows.py on Windows')
     args.output=args.output.resolve()
     version=synchronize(check=True)
     if args.release:require_clean()

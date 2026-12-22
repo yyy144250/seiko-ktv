@@ -269,6 +269,6 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
       {missing>0&&<label className="checkbox"><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/>我已了解仍有未确认内容，本次使用这些候选导出</label>}
       {dirty&&<button onClick={onSave}>保存样式与校对</button>}
       <button className="primary" disabled={dirty||!review.lines.length||invalid>0||(missing>0&&!allow)} onClick={()=>onExport(allow)}>选择保存位置并导出 MP4</button>
-    </fieldset>{busy&&<div className="job-progress compact"><span className="spinner" aria-hidden="true"/><div><strong>{progress||'正在导出视频…'}</strong><p>导出完成前请不要关闭窗口。完成后会在 Finder 中显示文件。</p><div className="job-progress-bar" aria-hidden="true"><span/></div></div></div>}
-    {lastExport&&<div className="notice"><span>已导出：{lastExport.name}{lastExport.revision!==review.revision||lastExport.generationId!==review.generationId?'（历史版本）':''}</span><button onClick={onReveal}>在 Finder 中查看</button></div>}</section></>;
+    </fieldset>{busy&&<div className="job-progress compact"><span className="spinner" aria-hidden="true"/><div><strong>{progress||'正在导出视频…'}</strong><p>导出完成前请不要关闭窗口。完成后会在{window.kana?.fileManager || 'Finder'}中显示文件。</p><div className="job-progress-bar" aria-hidden="true"><span/></div></div></div>}
+    {lastExport&&<div className="notice"><span>已导出：{lastExport.name}{lastExport.revision!==review.revision||lastExport.generationId!==review.generationId?'（历史版本）':''}</span><button onClick={onReveal}>在{window.kana?.fileManager || 'Finder'}中查看</button></div>}</section></>;
 }

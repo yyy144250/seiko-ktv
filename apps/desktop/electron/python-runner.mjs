@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import {existsSync} from 'node:fs';
+import {pythonExecutable, workerExecutable} from './runtime.mjs';
 
 // A dedicated process group also contains FFmpeg started by the Python script.
 export function runPython(root, script, args, signal, {allowNetwork=false, onProgress}={}) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const worker=path.join(root,'seiko-worker','seiko-worker');
+    const worker=workerExecutable(root);
     const bundled=existsSync(worker);
-    const child = spawn(bundled?worker:path.join(root, '.venv/bin/python'), bundled?[script,...args]:[path.join(root, 'scripts', script), ...args], {
+    const child = spawn(bundled?worker:pythonExecutable(root), bundled?[script,...args]:[path.join(root, 'scripts', script), ...args], {
       cwd: bundled?process.env.KANA_WORK_DIR:root, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
       env: {...process.env, HF_HUB_OFFLINE: allowNetwork?'0':'1', HF_HUB_DISABLE_TELEMETRY: '1'},
     });
@@ -27,8 +28,11 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       }
     };
     const killGroup = sig => {
-      try { if (process.platform === 'win32') child.kill(sig); else if (child.pid) process.kill(-child.pid, sig); }
-      catch (error) { if (error.code !== 'ESRCH') throw error; }
+      try {
+        if (process.platform === 'win32') {
+          if (child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {stdio: 'ignore'});
+        } else if (child.pid) process.kill(-child.pid, sig);
+      } catch (error) { if (error.code !== 'ESRCH') throw error; }
     };
     const stop = () => {
       if (stopping) return;

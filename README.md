@@ -1,12 +1,12 @@
 # seiko
 
-面向 macOS 的日语 MV 字幕工具。导入本地视频后，可以准备歌词、生成平假名注音、对齐演唱时间、分离伴奏，再校对并导出带 KTV 字幕的 MP4。
+面向桌面的日语 MV 字幕工具。导入本地视频后，可以准备歌词、生成平假名注音、对齐演唱时间、分离伴奏，再校对并导出带 KTV 字幕的 MP4。
 
 产品展示名为 **seiko**。仓库和内部包仍保留早期工作名，不影响日常使用。
 
 ## 下载
 
-当前版本是 **v0.4.0**，适用于 Apple Silicon Mac：
+当前版本是 **v0.4.0**。已发布安装包面向 Apple Silicon Mac。Windows x64 代码路径已接入，安装包需要在 Windows 上另行构建：
 
 - [DMG](https://github.com/yyy144250/seiko-ktv/releases/download/v0.4.0/seiko-0.4.0-macos-arm64.dmg)
 - [ZIP](https://github.com/yyy144250/seiko-ktv/releases/download/v0.4.0/seiko-0.4.0-macos-arm64.zip)
@@ -48,7 +48,9 @@
 
 ## 从源码运行
 
-需要 Apple Silicon Mac、Node.js 22.12+、Python 3.12，以及带 libass 的 FFmpeg / FFprobe。
+Mac 开发需要 Apple Silicon、Node.js 22.12+、Python 3.12，以及带 libass 的 FFmpeg / FFprobe。Windows 开发需要 x64、同样的 Node/Python，以及 `.local/native/` 下的 `ffmpeg.exe`、`ffprobe.exe` 和 `libass.dll`。
+
+Mac：
 
 ```sh
 python3.12 -m venv .venv
@@ -59,15 +61,28 @@ npm ci
 npm start
 ```
 
+Windows：
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev,readings,separation,transcription,alignment,lyrics]"
+
+cd apps\desktop
+npm ci
+npm start
+```
+
 开发版项目库默认在 `.local/desktop/Projects/`。素材检测、生成和导出依赖本机 Python 环境；可用 `KANA_FFMPEG`、`KANA_FFPROBE`、`KANA_LIBASS` 指定二进制。
 
 `npm run dev` 只打开浏览器界面，没有本地保存、模型调用或导出。
 
-分离、听写和对齐需要额外依赖：
+Mac 分离、听写和对齐需要额外依赖：
 
 ```sh
 .venv/bin/python -m pip install -r requirements-audio.lock
 ```
+
+Windows 使用上面的 extras 安装；有 NVIDIA CUDA 时听写和对齐走 GPU，否则回退到 CPU。
 
 测试：
 
@@ -94,7 +109,7 @@ cd apps/desktop && npm test
 
 ## 已知限制
 
-- 仅面向 Apple Silicon；Intel Mac 和其他系统尚未支持。
+- 已发布安装包仅面向 Apple Silicon。Windows x64 可走本地开发路径；没有 NVIDIA CUDA 时，听写和对齐回退到 CPU。Intel Mac 尚未支持。
 - 安装包未签名公证，也还没有在干净机器上完成公开发行验收。
 - 听写、UtaTen 查询和自动对齐的质量仍不稳定，不能代替校对。
 - 预览字幕用于编辑，最终成片以导出引擎的排版为准。

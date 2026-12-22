@@ -7,7 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-from kana_engine.runtime import executable, libass_path, resource_root
+from kana_engine.runtime import executable, executable_name, libass_path, resource_root
 from version import synchronize
 from build_metadata import worker_source_digest, sha256, source_commit
 
@@ -28,13 +28,26 @@ def main():
         "--add-binary", f"{libass_path()}:native"]
     if options.desktop:
         args += ['--paths',str(root/'scripts'),'--add-data',f"{root/'docs/contracts/examples'}:docs/contracts/examples"]
-        for package in ('mlx','mlx_whisper','stable_whisper','audio_separator','tiktoken','certifi'):
+        packages = ['stable_whisper','audio_separator','tiktoken','certifi']
+        metadata = ['stable-ts','audio-separator']
+        if sys.platform == 'darwin':
+            packages += ['mlx','mlx_whisper']
+            metadata += ['mlx-whisper','mlx']
+        elif sys.platform == 'win32':
+            packages += ['faster_whisper','ctranslate2']
+            metadata += ['faster-whisper','ctranslate2']
+        else:
+            raise SystemExit(f'Unsupported desktop worker platform: {sys.platform}')
+        for package in packages:
             args += ['--collect-all',package]
         args += ['--collect-data','whisper','--copy-metadata','openai-whisper']
         vision=Path(importlib.util.find_spec('torchvision').origin).parent
-        for library in vision.glob('*.so'):
-            args += ['--add-binary',f'{library}:torchvision']
-        args += ['--collect-submodules','scipy','--collect-submodules','librosa','--copy-metadata','stable-ts','--copy-metadata','mlx-whisper','--copy-metadata','mlx','--copy-metadata','audio-separator']
+        for pattern in ('*.so','*.dll','*.pyd'):
+            for library in vision.glob(pattern):
+                args += ['--add-binary',f'{library}:torchvision']
+        args += ['--collect-submodules','scipy','--collect-submodules','librosa']
+        for name in metadata:
+            args += ['--copy-metadata', name]
         # SciPy 1.18 moved these lazy imports from _lib to _external; older
         # PyInstaller hooks only know the previous path.
         for module in ('scipy._external.array_api_compat.numpy.fft','scipy._external.array_api_compat.numpy.linalg'):
@@ -46,7 +59,8 @@ def main():
             raise RuntimeError('Worker sources changed during build; rebuild before packaging')
         worker=root/'dist/seiko-worker'
         (worker/'build.json').write_text(json.dumps({'version':version,'sourceDigest':source_digest,
-            'sourceCommit':source_commit(),'executableSha256':sha256(worker/'seiko-worker')},indent=2)+'\n')
+            'sourceCommit':source_commit(),'executableSha256':sha256(worker/executable_name('seiko-worker')),
+            'platform':sys.platform},indent=2)+'\n')
 
 
 if __name__ == "__main__": main()

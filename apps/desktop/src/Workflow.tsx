@@ -1,5 +1,6 @@
 import type { Workspace, Generation, GenerationOptions, GeneratedLine } from './types';
 import { useEffect, useState } from 'react';
+import {ASR_MODELS} from '../shared/models.mjs';
 
 export type WorkflowPage = 'media' | 'lyrics' | 'processing' | 'review' | 'export';
 export const workflowLabels: Record<WorkflowPage, string> = {
@@ -128,7 +129,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           <legend>本次生成内容</legend>
           <div className="source-box"><strong>平假名读音</strong><p className="help">根据本地词典生成汉字读音，每次都会生成；特殊唱法可在后续校对。</p></div>
           <label className="checkbox"><input type="checkbox" checked={options.align} onChange={e=>onOptions({...options, align:e.target.checked})}/>生成演唱时间候选</label>
-          {options.align && <><select aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}><option value="mlx-community/whisper-large-v3-turbo">Whisper large-v3-turbo</option><option value="mlx-community/whisper-large-v3-mlx">Whisper large-v3</option></select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></>}
+          {options.align && <><select aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></>}
           <label className="label" htmlFor="generation-audio">成片音轨</label>
           <select id="generation-audio" value={options.audio} onChange={e=>onOptions({...options,audio:e.target.value as GenerationOptions['audio']})}><option value="separate">生成伴奏 · 去除人声</option><option value="original">保留原声 · 跳过分离</option></select>
           <p className="help">生成过程在本机执行，不发送歌词或音频。需要的模型必须已安装；已有伴奏和时间轴文件导入将在后续接入。</p>
@@ -142,7 +143,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           <ol className="phase-list">{generation.phases.map(p=><li key={p.id}><strong>{p.label}</strong><span className={'badge phase-'+p.status}>{phaseStatus[p.status] || p.status}</span>{p.message && <p>{p.message}</p>}</li>)}</ol>
           {generation.error && <p className="warning">{generation.error}</p>}
           {generation.artifacts.length > 0 && <p className="help">已保存：{generation.artifacts.map(a=>a.name==='instrumental.wav'?'伴奏':'人声').join('、')}</p>}
-          <div className="review-actions"><button className="primary" disabled={!desktop||busy||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在 Finder 中查看结果</button></div>
+          <div className="review-actions"><button className="primary" disabled={!desktop||busy||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在{window.kana?.fileManager || 'Finder'}中查看结果</button></div>
           <p className="help">{busy ? '正在处理当前阶段。分离和对齐可能持续几分钟，右侧状态会更新。' : '生成已结束。进入校对可播放视频、修改时间和读音，再保存并导出。'}</p>
         </> : <><p>先检查视频、歌词和处理选项，再开始生成。没有歌词时请返回上一步准备。</p><div className="next-step"><strong>已有歌词不会重新听写</strong><p>对齐会保留每句正文，只计算时间；更改样式不需要重跑音频识别。</p></div></>}
       </aside>

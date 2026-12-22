@@ -1,6 +1,5 @@
 """Audio-only Japanese ASR spike; no video frames, lyrics or prompt input."""
 import argparse
-from importlib.metadata import version
 import json
 import os
 from pathlib import Path
@@ -8,6 +7,8 @@ import time
 
 import numpy as np
 
+from kana_engine.asr import resolve_model_path, runtime_report, transcribe_pcm
+from kana_engine.models import DEFAULT_ASR_MODEL
 from kana_engine.project import digest
 from kana_engine.runtime import executable, run
 
@@ -24,7 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--model", default="mlx-community/whisper-large-v3-turbo")
+    parser.add_argument("--model", default=DEFAULT_ASR_MODEL)
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get('KANA_MODEL_DIR','.local/models'))/'asr')
     parser.add_argument("--download-model", action="store_true", help="Allow initial model download; inference stays local")
     parser.add_argument("--trim-quiet-edges", action="store_true", help="Experimental: trim only quiet outer edges using audio RMS, retain timeline offsets")
@@ -35,16 +36,9 @@ def main():
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
     os.environ.setdefault("HF_HOME", str(args.cache.resolve()))
-    from huggingface_hub import snapshot_download
 
     started = time.monotonic()
-    local_model = Path(args.model)
-    if not local_model.is_dir():
-        local_model = Path(snapshot_download(
-            repo_id=args.model, cache_dir=str(args.cache.resolve()),
-            allow_patterns=["config.json", "weights.safetensors", "weights.npz"],
-            local_files_only=not args.download_model,
-        ))
+    local_model = resolve_model_path(args.model, args.cache, download=args.download_model)
     manifest = {p.name: digest(p) for p in local_model.iterdir() if p.is_file()}
     prepared = time.monotonic()
     # Decode only the first audio track. The inference API receives a PCM array,
@@ -71,14 +65,8 @@ def main():
         trim = {"method": "outer-rms-only", "thresholdDbfs": -45, "blockMs": 100,
                 "paddingSeconds": 1, "startSample": offset_samples, "endSample": end_sample,
                 "internalGapsPreserved": True}
-    from mlx_whisper import transcribe
-    import mlx.core as mx
-
-    options = {"language": "ja", "task": "transcribe", "condition_on_previous_text": False,
-               "initial_prompt": None, "word_timestamps": True, "temperature": 0.0,
-               "fp16": True, "verbose": False}
     inference_started = time.monotonic()
-    result = transcribe(pcm, path_or_hf_repo=str(local_model), **options)
+    result, options = transcribe_pcm(pcm, local_model)
     finished = time.monotonic()
     (args.output / "raw-model.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     if offset_samples:
@@ -113,8 +101,7 @@ def main():
         (args.output / "draft.srt").write_text("\n\n".join(
             f"{i+1}\n{srt_time(c['startUs']/1e6)} --> {srt_time(c['endUs']/1e6)}\n{c['surface']}"
             for i, c in enumerate(candidates)) + "\n")
-    report = {"provider": "mlx-whisper", "providerVersion": version("mlx-whisper"),
-              "mlxVersion": version("mlx"), "device": str(mx.default_device()),
+    report = {**runtime_report(),
               "model": args.model, "modelRevision": local_model.name, "modelFiles": manifest,
               "inputSha256": digest(args.audio), "durationSeconds": duration,
               "pcmSampleRate": 16000, "pcmSamples": source_samples,
@@ -123,7 +110,9 @@ def main():
               "inferenceSeconds": finished-inference_started,
               "options": options, "segments": len(candidates),
               "srtWritten": valid_times, "frameOrLyricInput": False,
-              "status": "unreviewed-draft", "peakMemoryBytes": mx.get_peak_memory()}
+              "status": "unreviewed-draft"}
+    if result.get("device", {}).get("fallback"):
+        report["fallback"] = result["device"]["fallback"]
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 

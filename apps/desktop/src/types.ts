@@ -1,6 +1,6 @@
 export type Profile = {id: string; name: string; baseUrl: string; model: string; kind: 'text' | 'audio'; hasKey: boolean};
 declare global { const __APP_VERSION__:string; }
-export type Candidate = {id: string; text: string; source: 'model' | 'asr' | 'website'; baseDigest?: string; createdAt: string; details: {evidence?: string; model?: string; profile?: Profile; videoName?: string; videoId?: string;url?:string}};
+export type Candidate = {id: string; text: string; source: 'model' | 'asr' | 'website'; baseDigest?: string; createdAt: string; details: {evidence?: string; model?: string; profile?: Profile; videoName?: string; videoId?: string;url?:string;provider?:string;fallback?:string|null}};
 export type LocalModels={models:{id:string;name:string;installed:boolean;kind:string}[];bytes:number};
 export type LyricSearch={status:string;candidates?:{title:string;artist:string;url:string}[]};
 export type MediaMetadata = {durationUs: number; width: number; height: number; videoCodec: string; audioCodec: string | null; channels: number | null; sampleRate: number | null; byteSize: number; sha256: string};
@@ -16,6 +16,8 @@ export type Workspace = {projectId?:string;projectName?:string;version: number; 
 type Result<T> = {ok: true; value: T} | {ok: false; error: string};
 export type ProfileInput = {id?: string; name: string; baseUrl: string; model: string; kind: 'text' | 'audio'; apiKey: string; clearKey?: boolean};
 export interface KanaAPI {
+  platform: string;
+  fileManager: string;
   library():Promise<Result<{root:string;items:SongCard[];folders:SongFolder[]}>>;
   project(value:{action:LibraryAction;id?:string;name?:string;folder?:string|null}):Promise<Result<void>>;
   load(): Promise<Result<Workspace>>;
