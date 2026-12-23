@@ -6,23 +6,25 @@
 
 ## 下载
 
-当前版本是 **v0.5.4**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
+当前版本是 **v0.6.0**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
 
-- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.5.4)
-- [v0.5.4 说明](docs/releases/v0.5.4.md)
-- macOS DMG：`seiko-0.5.4-macos-arm64.dmg`
-- macOS ZIP：`seiko-0.5.4-macos-arm64.zip`
-- Windows ZIP：`seiko-0.5.4-windows-x64.zip`
+- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.6.0)
+- [v0.6.0 说明](docs/releases/v0.6.0.md)
+- macOS DMG：`seiko-0.6.0-macos-arm64.dmg`
+- macOS ZIP：`seiko-0.6.0-macos-arm64.zip`
+- Windows ZIP：`seiko-0.6.0-windows-x64.zip`
 
-这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的 Mac 安装包仍可从 [v0.4.0](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.4.0) 下载。
+这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的安装包仍可从 [v0.5.4](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.5.4) 下载。
 
 ## 能做什么
 
 - 用本地 MV 制作「原画面 + 伴奏或原声 + 日语振假名」视频。
 - 项目库可以用文件夹把同一歌手的歌放在一起。
-- 歌词可以粘贴、导入 TXT / SRT / LRC / ASS，也可以从音轨听写，或按歌名查询 UtaTen。
-- 校对页可改正文、读音和时间，支持拆句、合句、删句，以及波形拖动。
-- 预览和导出支持上方注音或括号注音、渐进变色、左右双句、开唱倒计时。渐进变色默认开启。
+- 歌词可以粘贴、导入 TXT / SRT / LRC / ASS，也可以从音轨听写，或按歌名查询 UtaTen / J-Lyric。
+- 可以导入自备伴奏；原 MV 被移动后可以重新定位。
+- 校对页可改正文、读音和时间，支持拆句、合句、删句、重做，以及波形拖动。
+- 预览和导出支持上方注音或括号注音、渐进变色、左右双句、开唱倒计时，以及字号、颜色和位置。渐进变色默认开启。
+- 可以导出 ASS、SRT 和伴奏，也可以显示罗马音、译文，并对照另一版本歌词。
 
 自动听写、网站歌词和时间对齐都只是草稿，导出前需要人工校对。产品不依赖画面字幕，也不做剪辑、变速或升降调。
 
@@ -112,5 +114,5 @@ cd apps/desktop && npm test
 
 - v0.5.4 起提供 macOS Apple Silicon 与 Windows x64 安装包。v0.5.0 到 v0.5.3 的自动构建失败，没有安装包。没有 NVIDIA CUDA 时，Windows 听写和对齐回退到 CPU。Intel Mac 尚未支持。
 - 安装包未签名公证，也还没有在干净机器上完成公开发行验收。
-- 听写、UtaTen 查询和自动对齐的质量仍不稳定，不能代替校对。
-- 预览字幕用于编辑，最终成片以导出引擎的排版为准。
+- 听写、网站歌词查询和自动对齐的质量仍不稳定，不能代替校对。
+- 修改样式或时间后需要先保存，预览才会重新按成片规则排版。
