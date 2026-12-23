@@ -101,6 +101,9 @@ export interface KanaAPI {
   cancel(): Promise<Result<boolean>>;
   exportText(value: {text: string}): Promise<Result<boolean>>;
   onProgress(handler: (value: string | {message?: string; ratio?: number | null}) => void): () => void;
+  setDirty(value:boolean):Promise<Result<boolean>>;
+  onAgent(handler:(value:{active:boolean;command?:string;message?:string})=>void):()=>void;
+  onAgentReload(handler:(value:Workspace)=>void):()=>void;
 }
 /** 把 `kana` 声明到 Window 上。桌面模式存在，浏览器预览不存在。 */
 declare global { interface Window {kana?: KanaAPI} }

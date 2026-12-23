@@ -24,6 +24,8 @@ export function Library({enter}:{enter:()=>void}){
   const [form,setForm]=useState<{action:FormAction;id?:string;folder?:string|null}|null>(null);
   const [moveTo,setMoveTo]=useState<string|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[batchNote,setBatchNote]=useState('');
+  const [agentMessage,setAgentMessage]=useState('');
+  const locked=busy||!!agentMessage;
   /**
    * 执行项目库操作并刷新列表。`open`/`new` 成功后进入工作室；`reveal` 只打开文件夹。
    * 重命名文件夹后同步当前浏览路径；删除当前文件夹则回到全部项目。
@@ -47,6 +49,14 @@ export function Library({enter}:{enter:()=>void}){
   }
   // 挂载时加载项目库。空依赖表示只跑一次，类似 Go 里启动时读一次目录。
   useEffect(()=>{void run();},[]);
+  useEffect(()=>{
+    if(!api?.onAgent)return;
+    const stop=api.onAgent(status=>setAgentMessage(status.active?(status.message||'AI 正在操作'):''));
+    const stopReload=api.onAgentReload?.(()=>{
+      void unwrap(api.library()).then(data=>{setRoot(data.root);setItems(data.items);setFolders(data.folders||[]);}).catch(()=>{});
+    });
+    return ()=>{stop();stopReload?.();};
+  },[api]);
   async function batch(){
     if(!api||busy)return;
     setBusy(true);setError('');setBatchNote('正在按当前默认选项批量生成…');
@@ -75,39 +85,40 @@ export function Library({enter}:{enter:()=>void}){
   const shownFolders=searching?[]:folder?[]:folders;
   return <div className="catalog">
     <header><Brand/>
-      <div className="location"><button title={root} disabled={busy||!root} onClick={()=>run('reveal')}>在{window.kana?.fileManager || 'Finder'}打开项目库</button>
+      <div className="location"><button title={root} disabled={locked||!root} onClick={()=>run('reveal')}>在{window.kana?.fileManager || 'Finder'}打开项目库</button>
       <details><summary>切换位置</summary><div><strong>项目库文件夹</strong><p>{root||'未连接'}</p>
         <p>选择空文件夹或已有项目库。切换后原项目保留在原位置。</p>
-        <button disabled={busy} onClick={()=>run('choose')}>选择文件夹…</button>
-        <button disabled={busy} onClick={()=>run('default')}>使用默认位置</button></div></details></div>
+        <button disabled={locked} onClick={()=>run('choose')}>选择文件夹…</button>
+        <button disabled={locked} onClick={()=>run('default')}>使用默认位置</button></div></details></div>
     </header>
     <section className="collection">
       <div className="collection-title">
         <h1>{folder?folder:'我的项目'} <small>{searching?shown.length:folder?shown.length:folders.length+shown.length}</small></h1>
-        {folder&&<button disabled={busy} onClick={()=>setFolder(null)}>← 全部项目</button>}
+        {folder&&<button disabled={locked} onClick={()=>setFolder(null)}>← 全部项目</button>}
         <input type="search" aria-label="搜索项目" placeholder="搜索项目、视频或文件夹" value={query} onChange={e=>setQuery(e.target.value)}/>
-        {!folder&&<button disabled={busy||!root} onClick={()=>edit('newFolder')}>新建文件夹</button>}
-        <button className="primary" disabled={busy||!root} onClick={()=>edit('new')}>＋ 新建项目</button>
-        <button disabled={busy||!root||!api} onClick={()=>void batch()}>批量生成未完成项目</button>
+        {!folder&&<button disabled={locked||!root} onClick={()=>edit('newFolder')}>新建文件夹</button>}
+        <button className="primary" disabled={locked||!root} onClick={()=>edit('new')}>＋ 新建项目</button>
+        <button disabled={locked||!root||!api} onClick={()=>void batch()}>批量生成未完成项目</button>
       </div>
       {folder&&<p className="folder-path">文件夹 · {folder} · 可把同一歌手的歌放在这里</p>}
+      {agentMessage&&<p className="agent-banner" role="status">{agentMessage}。完成后列表会自动刷新。</p>}
       {!form&&error&&<p className="warning" role="alert">{error}</p>}
       {busy&&<p role="status">正在处理项目…</p>}
       {batchNote&&<p className="help">{batchNote}</p>}
       {!busy&&!shown.length&&!shownFolders.length&&<div className="no-songs"><div className="empty-star" aria-hidden="true">♪</div><h2>{items.length||folders.length?'没有匹配的项目':'开始制作第一首歌'}</h2><p>{items.length||folders.length?'试试其他关键词':'可以先建文件夹，再把同一歌手的歌放进去。'}</p></div>}
       {!!shownFolders.length&&<div className="folder-grid">{shownFolders.map(item=><article key={item.name} className="folder-card">
-        <button className="open-folder" disabled={busy} onClick={()=>setFolder(item.name)}>
+        <button className="open-folder" disabled={locked} onClick={()=>setFolder(item.name)}>
           <strong>{item.name}</strong>
           <small>{item.count} 首歌</small>
         </button>
-        <fieldset disabled={busy}>
+        <fieldset disabled={locked}>
           <button onClick={()=>edit('renameFolder',undefined,item.name)}>重命名</button>
           <button onClick={()=>run('reveal',undefined,item.name)}>文件夹</button>
           <button onClick={()=>run('trashFolder',undefined,item.name)}>删除</button>
         </fieldset>
       </article>)}</div>}
       <div className="song-grid">{shown.map(item=><article key={item.id}>
-        <button className="open-song" disabled={busy||item.broken} onClick={()=>run('open',item.id)}>
+        <button className="open-song" disabled={locked||item.broken} onClick={()=>run('open',item.id)}>
           <div className={'art tone'+(parseInt(item.id.slice(0,2),16)%5)}>
             {item.cover?<img src={item.cover} alt=""/>:<><div className="disc"/><b>{item.name.match(/^未命名项目 (\d+)$/)?.[1]||Array.from(item.name)[0]}</b></>}
             <span>{item.stage}{item.total>0?' · '+item.confirmed+'/'+item.total:''}</span>
@@ -115,7 +126,7 @@ export function Library({enter}:{enter:()=>void}){
           <strong title={item.name}>{item.name}</strong>
           <small>{searching&&item.folder?item.folder+' · ':''}{item.edited?'编辑于 '+new Date(item.edited).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):item.id}</small>
         </button>
-        <fieldset disabled={busy}><button disabled={item.broken} onClick={()=>edit('rename',item)}>重命名</button>
+        <fieldset disabled={locked}><button disabled={item.broken} onClick={()=>edit('rename',item)}>重命名</button>
           <button disabled={item.broken} onClick={()=>edit('copy',item)}>复制</button>
           <button disabled={item.broken} onClick={()=>edit('move',item,item.folder??null)}>移动</button>
           <button onClick={()=>run('reveal',item.id)}>文件夹</button>
@@ -140,8 +151,8 @@ export function Library({enter}:{enter:()=>void}){
         <p>{form.action==='new'?(folder?`会创建在「${folder}」里。项目名称与歌词搜索使用的歌名分开保存。`:'项目名称与歌词搜索使用的歌名分开保存。'):form.action==='newFolder'||form.action==='renameFolder'?'文件夹用来归类同一歌手或同一系列的歌。':'项目名称与歌词搜索使用的歌名分开保存。'}</p>
       </>}
       {error&&<p role="alert" className="warning">{error}</p>}
-      <div><button type="button" disabled={busy} onClick={()=>{setForm(null);setError('');}}>取消</button>
-      <button className="primary" disabled={busy||(form.action!=='move'&&!name.trim())}>{form.action==='rename'||form.action==='renameFolder'?'保存':labels[form.action]}</button></div>
+      <div><button type="button" disabled={locked} onClick={()=>{setForm(null);setError('');}}>取消</button>
+      <button className="primary" disabled={locked||(form.action!=='move'&&!name.trim())}>{form.action==='rename'||form.action==='renameFolder'?'保存':labels[form.action]}</button></div>
     </form></div>}
   </div>;
 }

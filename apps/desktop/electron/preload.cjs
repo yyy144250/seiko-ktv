@@ -95,4 +95,16 @@ contextBridge.exposeInMainWorld('kana', {
     ipcRenderer.on('job:progress', listener);
     return () => ipcRenderer.removeListener('job:progress', listener);
   },
+  // 窗口把未保存状态告诉主进程，AI 命令在 dirty 时会被拒绝。
+  setDirty: value => ipcRenderer.invoke('workspace:dirty', value === true),
+  onAgent: handler => {
+    const listener = (_event, value) => handler(value);
+    ipcRenderer.on('agent:status', listener);
+    return () => ipcRenderer.removeListener('agent:status', listener);
+  },
+  onAgentReload: handler => {
+    const listener = (_event, value) => handler(value);
+    ipcRenderer.on('agent:reload', listener);
+    return () => ipcRenderer.removeListener('agent:reload', listener);
+  },
 });

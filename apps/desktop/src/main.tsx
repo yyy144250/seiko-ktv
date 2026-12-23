@@ -78,6 +78,7 @@ function App({back}:{back:()=>void}) {
   const [artist, setArtist] = useState('');
   const [compareText, setCompareText] = useState('');
   const [ready, setReady] = useState(!api);
+  const [agentStatus, setAgentStatus] = useState<{active:boolean;message?:string}|null>(null);
   const file = useRef<HTMLInputElement>(null);
   // 挂载时加载工作区，并订阅任务进度与生成状态。卸载时取消订阅。
   useEffect(() => {
@@ -96,7 +97,24 @@ function App({back}:{back:()=>void}) {
       setProgressRatio(typeof value.ratio === 'number' ? value.ratio : null);
     });
     const offGeneration = api.onGeneration(generation => setWorkspace(current => ({...current, generation})));
-    return () => { offProgress(); offGeneration(); };
+    const offAgent = api.onAgent(value => setAgentStatus(value.active ? value : null));
+    const offAgentReload = api.onAgentReload(data => {
+      setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
+      setReview(data.review || null);
+      if (!data.review) setReviewMedia(null);
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
+      setPage(current => {
+        if ((current === 'review' || current === 'export') && data.review && data.generation) return current;
+        if (data.generation) return 'processing';
+        if (data.video) return current === 'media' ? 'media' : 'lyrics';
+        return 'media';
+      });
+      if (data.review && data.generation) {
+        void unwrap(api.reviewMedia({generationId: data.generation.id})).then(setReviewMedia).catch(() => setReviewMedia(null));
+        void refreshLayout(data.generation.id);
+      }
+    });
+    return () => { offProgress(); offGeneration(); offAgent(); offAgentReload(); };
   }, []);
   useEffect(()=>{window.scrollTo(0,0);},[page]);
   // 忙碌或正在选视频时记下任务开始时间，供进度条显示已用时。
@@ -125,6 +143,7 @@ function App({back}:{back:()=>void}) {
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
   }, [dirty, reviewDirty, profileDirty, busy, saving, choosingVideo]);
+  useEffect(() => { void api?.setDirty(dirty || reviewDirty || profileDirty); }, [api, dirty, reviewDirty, profileDirty]);
   const lines = text.split('\n').filter(x => x.trim());
   const profiles = workspace.profiles;
   const selectedTextModel = profiles.find(p => p.id === textModel);
@@ -372,7 +391,7 @@ function App({back}:{back:()=>void}) {
   // autosave：就绪且非忙碌时，脏草稿或脏校对在 1200ms 后自动保存。
   // `pendingSave` 记住已排队的快照，避免同一内容重复提交。
   useEffect(()=>{
-    if(!ready||!api||busy||saving||choosingVideo||(!dirty&&!reviewDirty))return;
+    if(!ready||!api||busy||saving||choosingVideo||agentStatus?.active||(!dirty&&!reviewDirty))return;
     const key=JSON.stringify([workspace.revision,text,title,source,review]);
     if(pendingSave.current===key)return;
     const timer=setTimeout(()=>{
@@ -380,7 +399,7 @@ function App({back}:{back:()=>void}) {
       if(dirty)void save();else void saveReview();
     },1200);
     return ()=>clearTimeout(timer);
-  },[ready,busy,saving,choosingVideo,dirty,reviewDirty,text,title,source,review,workspace.revision]);
+  },[ready,busy,saving,choosingVideo,agentStatus,dirty,reviewDirty,text,title,source,review,workspace.revision]);
   /** 返回项目库。模型设置未保存则拦截；歌词/校对 dirty 时先保存。 */
   async function goHome(){
     if(profileDirty){setError('请先保存或取消模型设置');return;}
@@ -393,28 +412,29 @@ function App({back}:{back:()=>void}) {
   return <div className="shell">
     <aside className="sidebar">
       <Brand/>
-      <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo}>
+      <fieldset className="library" disabled={!api||!ready||busy||saving||choosingVideo||!!agentStatus?.active}>
         <button onClick={goHome}>← 我的项目</button>
         <strong>{workspace.projectName}</strong>
         <button onClick={()=>action(async()=>{await unwrap(api!.project({action:'reveal',id:workspace.projectId}));})}>在{fileManager}中打开</button>
       </fieldset>
-      <WorkflowNav page={page} hasVideo={Boolean(workspace.video)} canReview={Boolean(workspace.generation?.lines.length)&&workspace.generation?.status!=='running'&&!busy} onNavigate={navigate}/>
+      <WorkflowNav page={page} hasVideo={Boolean(workspace.video)} canReview={Boolean(workspace.generation?.lines.length)&&workspace.generation?.status!=='running'&&!busy&&!agentStatus?.active} onNavigate={navigate}/>
       <div className="sidebar-note"><span className="dot"/> {dirty||reviewDirty||profileDirty?'有未保存的更改':saving?'保存中…':'已保存到本机'}</div>
       <div className="build-label">开发预览 {__APP_VERSION__}</div>
     </aside>
     <main>
       <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? '桌面模式' : '浏览器界面预览'}</div></header>
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
+      {agentStatus?.active && <div role="status" className="notice">{agentStatus.message || 'AI 正在操作当前项目'}。完成后界面会自动刷新。</div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
       {choosingVideo && <JobProgress message={progress||'正在检测素材，请稍候…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
       {busy && page !== 'processing' && page !== 'lyrics' && page !== 'export' && <JobProgress message={progress || '任务处理中…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
-      {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onRelocate={relocateVideo} onContinue={()=>setPage('lyrics')}/>
-      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
-      : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
-      : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onExportSidecar={exportSidecar} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
-      : page === 'lyrics' ? <>
-        <section className="page-heading"><div><p className="eyebrow">STEP 02 · LYRICS</p><h1>准备这支 MV 的歌词</h1><p>先确定唱的内容，下一步再生成字幕时间、平假名和伴奏。</p></div><button disabled={!ready || saving || !dirty} onClick={save}>{saving ? '保存中…' : dirty ? '保存草稿' : '草稿已保存'}</button></section>
+      {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onRelocate={relocateVideo} onContinue={()=>setPage('lyrics')}/>
+      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
+      : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
+      : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onExportSidecar={exportSidecar} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
+      : page === 'lyrics' ? <fieldset className="lyrics-lock" disabled={!!agentStatus?.active}>
+        <section className="page-heading"><div><p className="eyebrow">STEP 02 · LYRICS</p><h1>准备这支 MV 的歌词</h1><p>先确定唱的内容，下一步再生成字幕时间、平假名和伴奏。</p></div><button disabled={!ready || saving || !dirty || !!agentStatus?.active} onClick={save}>{saving ? '保存中…' : dirty ? '保存草稿' : '草稿已保存'}</button></section>
         <div className="project-context"><div><span>当前 MV</span><strong>{workspace.video?.name}</strong></div><button className="text-button" onClick={()=>setPage('media')}>返回素材步骤</button></div>
         <div className="workspace-grid">
           <section className="editor-panel">
@@ -465,8 +485,8 @@ function App({back}:{back:()=>void}) {
             </> : <><div className="empty-symbol">♪<span>歌</span></div><p className="review-copy">手动粘贴的歌词可直接编辑。模型生成的内容会先出现在这里，由你决定是否应用。</p><div className="next-step"><strong>这一步只需准备歌词正文</strong><p>不用手动填写时间或平假名。下一步会对齐演唱、生成读音并准备伴奏，再进入校对预览。</p></div></>}
           </aside>
         </div>
-        <div className="step-footer"><button onClick={()=>setPage('media')}>← 上一步：导入 MV</button><div><button className="primary" disabled={!ready || !workspace.video || !lines.length || busy || saving} onClick={continueToProcessing}>{saving ? '保存中…' : '保存并继续 →'}</button><p className="help">下一步：确认字幕与伴奏的生成素材{!lines.length && ' · 请先准备歌词'}</p></div></div>
-      </> : <>
+        <div className="step-footer"><button onClick={()=>setPage('media')}>← 上一步：导入 MV</button><div><button className="primary" disabled={!ready || !workspace.video || !lines.length || busy || saving || !!agentStatus?.active} onClick={continueToProcessing}>{saving ? '保存中…' : '保存并继续 →'}</button><p className="help">下一步：确认字幕与伴奏的生成素材{!lines.length && ' · 请先准备歌词'}</p></div></div>
+      </fieldset> : <>
         <section className="page-heading"><div><p className="eyebrow">MODEL PREFERENCES</p><h1>使用你自己的模型</h1><p>为文字整理和音频识别配置不同服务，随时切换。</p></div><button onClick={()=>setPage(settingsReturn)}>返回{workflowLabels[settingsReturn]}</button></section>
         <div className="settings-grid"><section className="editor-panel">
           <h2>{form.id ? '编辑模型配置' : '添加模型配置'}</h2><p className="help">支持兼容 Chat Completions 或 Audio Transcriptions 的服务。服务能力取决于对应接口和模型。</p>

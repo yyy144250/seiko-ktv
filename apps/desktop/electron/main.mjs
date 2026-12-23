@@ -42,6 +42,8 @@ import {applyNativeRuntime} from './runtime.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
+import {Studio, runStudioCommand} from './studio.mjs';
+import {startControlServer, writeGuiLock} from './control.mjs';
 
 // 自定义协议必须在 app ready 之前登记为特权 scheme，否则页面无法用 fetch / <video> 加载它。
 // standard+secure：按普通 URL 解析；stream：支持媒体流；supportFetchAPI / corsEnabled：校对页才能请求。
@@ -68,6 +70,9 @@ let window, state = {version: 1, revision: 0, title: '', text: '', source: 'past
 // active：当前长任务（检测、生成、听写等），同时只允许一个。saving：串行化所有 persist。
 // layout 只计算校对预览坐标，可以被新的排版或真正的处理任务替换，不挡住打开/保存校对。
 let active = null, saving = Promise.resolve();
+// uiDirty：窗口里有未保存修改时，拒绝 AI 命令，避免覆盖正在编辑的内容。
+// agentBusy：命令行或 MCP 正在操作时的任务名，用来挡住窗口里的并行长任务。
+let uiDirty = false, agentBusy = null, agentController = null, controlServer = null;
 // 串行化「检查 active / 停掉旧排版 / 登记新任务」，避免两个请求同时看到空闲。
 let taskGate = Promise.resolve();
 
@@ -137,10 +142,14 @@ function transaction(fn) {
  * - 只接受本窗口、主 frame、且 URL 必须是本地 ui/index.html。
  * - 防止其它页面、iframe 或被导航走的文档调用主进程能力。
  */
+const AGENT_READONLY = new Set(['workspace:load', 'workspace:dirty', 'library:list', 'job:cancel', 'review:media', 'generation:reveal', 'review:reveal-export', 'cache:info']);
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, value) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== uiUrl) throw new Error('非法窗口请求');
-    try { return {ok: true, value: await fn(value)}; }
+    try {
+      if (agentBusy && !AGENT_READONLY.has(channel)) throw new Error('正在' + agentBusy + '，请稍候');
+      return {ok: true, value: await fn(value)};
+    }
     catch (error) { return {ok: false, error: error.message || '操作失败'}; }
   });
 }
@@ -193,6 +202,7 @@ async function stopLayoutIfNeeded() {
  */
 async function ensureIdle(fallback='请先完成或取消正在运行的任务') {
   await withTaskGate(async () => {
+    if (agentBusy) throw new Error('正在' + agentBusy + '，请稍候');
     await stopLayoutIfNeeded();
     if (active) throw new Error(busyMessage(fallback));
   });
@@ -208,6 +218,7 @@ async function ensureIdle(fallback='请先完成或取消正在运行的任务')
  */
 async function task(fn, meta = {}) {
   const job = await withTaskGate(async () => {
+    if (agentBusy) throw new Error('正在' + agentBusy + '，请稍候');
     await stopLayoutIfNeeded();
     if (active) throw new Error(busyMessage('请等待当前任务完成或取消'));
     let finish;
@@ -287,6 +298,7 @@ Menu.setApplicationMenu(Menu.buildFromTemplate([{label: 'seiko', submenu: [{labe
 try {
   config=await initialize(base);
   state.profiles=config.profiles;
+  await writeGuiLock(base);
 } catch(e){
   dialog.showErrorBox('项目库无法读取',e.message);
   app.exit(1);return;
@@ -308,6 +320,7 @@ window.webContents.on('will-prevent-unload', event => {
 // —— IPC：workspace:load ——
 // 返回当前公开 state。UI 启动或重新载入时调用。无输入。
 handle('workspace:load', publicState);
+handle('workspace:dirty', value => { uiDirty = value === true; return true; });
 
 // —— IPC：library:list ——
 // 等待未完成的保存，确认库标记仍在，再列出项目卡片和分组文件夹。
@@ -599,6 +612,62 @@ handle('generation:reveal', async input => {
 });
 async function accessResult(directory) { await stat(path.join(directory, 'result.json')); }
 
+/**
+ * 执行来自命令行或 MCP 的制作命令。
+ * 窗口有未保存修改或正在跑长任务时拒绝。完成后若当前打开的就是被改的项目，从磁盘重载并通知界面。
+ */
+async function runAgentCommand(command, args, onProgress) {
+  if (uiDirty) throw new Error('窗口里有未保存修改，请先保存再让 AI 操作');
+  const labels = {
+    'video.import': '检测素材', 'video.relocate': '重新定位 MV', 'instrumental.import': '导入伴奏',
+    generate: '生成字幕与伴奏', 'export.video': '导出视频', 'export.sidecar': '导出字幕或伴奏',
+  };
+  await withTaskGate(async () => {
+    await stopLayoutIfNeeded();
+    if (active) throw new Error(busyMessage());
+    if (agentBusy) throw new Error('正在' + agentBusy + '，请稍候');
+    agentBusy = labels[command] || '执行 AI 命令';
+    agentController = new AbortController();
+  });
+  const notify = status => { if (window && !window.isDestroyed()) window.webContents.send('agent:status', status); };
+  notify({active: true, command, message: 'AI 正在' + agentBusy});
+  try {
+    await saving;
+    const studio = new Studio({
+      root, base,
+      onProgress: value => {
+        onProgress?.(value);
+        progress(value.message || '', value.ratio ?? null);
+        notify({active: true, command, message: value.message || ('AI 正在' + agentBusy)});
+      },
+    });
+    const result = await runStudioCommand(studio, command, args, agentController.signal);
+    mediaTokens.clear();
+    if (state.projectId) {
+      const folder = await projectFolder(config.root, state.projectId);
+      storage = folder;
+      state = {...await readSong(config.root, state.projectId), profiles: config.profiles};
+    }
+    if (window && !window.isDestroyed()) window.webContents.send('agent:reload', publicState());
+    return result;
+  } catch (error) {
+    mediaTokens.clear();
+    if (state.projectId) {
+      try {
+        storage = await projectFolder(config.root, state.projectId);
+        state = {...await readSong(config.root, state.projectId), profiles: config.profiles};
+        if (window && !window.isDestroyed()) window.webContents.send('agent:reload', publicState());
+      } catch { /* 项目可能已被移走，界面保持原样。 */ }
+    } else if (window && !window.isDestroyed()) window.webContents.send('agent:reload', publicState());
+    throw error;
+  } finally {
+    agentBusy = null;
+    agentController = null;
+    progress('');
+    notify({active: false});
+  }
+}
+
 // —— IPC：review:open / save / refine / media / export / reveal-export ——
 handle('review:open', input => transaction(() => {
   // 预览排版用冻结快照，打开校对不必等它结束。
@@ -860,13 +929,17 @@ handle('audio:transcribe', input => task(async signal => {
 
 // —— IPC：job:cancel / lyrics:export ——
 // cancel 只 abort 当前 AbortController；真正杀进程组在 python-runner。
-handle('job:cancel', () => { active?.controller.abort();  return true; });
+handle('job:cancel', () => { active?.controller.abort(); agentController?.abort(); return true; });
 handle('lyrics:export', async input => {
   const text = cleanText(input.text);
   if (!lyricLines(text).length) throw new Error('请先输入歌词');
   const result = await dialog.showSaveDialog(window, {defaultPath: 'lyrics.txt', filters: [{name: '歌词文本', extensions: ['txt']}]});
   if (result.canceled) return false;
   await writeFile(result.filePath, text, 'utf8'); return true;
+});
+controlServer = await startControlServer({
+  base,
+  dispatch: (command, args, onProgress) => runAgentCommand(command, args, onProgress),
 });
 await window.loadURL(uiUrl);
 console.info('seiko: desktop page loaded');
@@ -875,20 +948,25 @@ app.on('window-all-closed', () => {});
 let stoppingForQuit = false;
 // 有长任务时拦截退出：先问用户，确认后 abort，等 finished 再 quit。
 app.on('before-quit', event => {
-  if (!active) return;
+  if (!active && !agentBusy) return;
   event.preventDefault();
   if (stoppingForQuit) return;
   const answer = dialog.showMessageBoxSync({type: 'question', buttons: ['继续处理', '停止任务并退出'],
     defaultId: 0, cancelId: 0, message: '本地任务正在运行', detail: '停止后会保留已完成的阶段，未保存的文字请先返回工作区保存。'});
   if (answer !== 1) return;
   stoppingForQuit = true;
-  const job = active; job.controller.abort();
-  job.finished.then(() => { stoppingForQuit = false; app.quit(); });
+  const job = active;
+  job?.controller.abort();
+  agentController?.abort();
+  const done = job ? job.finished : Promise.resolve();
+  done.then(() => { stoppingForQuit = false; app.quit(); });
 });
 window.on('closed', async () => {
   const job = active;
   job?.controller.abort();
+  agentController?.abort();
   if (job) await job.finished;
+  await controlServer?.close();
   app.quit();
 });
 }

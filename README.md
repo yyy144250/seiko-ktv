@@ -79,6 +79,15 @@ npm start
 
 `npm run dev` 只打开浏览器界面，没有本地保存、模型调用或导出。
 
+命令行和 MCP 可以不点界面完成同样的制作步骤。窗口开着时，命令会交给当前客户端，界面会显示「AI 正在操作」：
+
+```sh
+cd apps/desktop
+npm run cli -- status
+npm run cli -- project create --title "幻世的尽头" --video ./mv.mp4 --file ./lyrics.txt
+npm run mcp
+```
+
 Mac 分离、听写和对齐需要额外依赖：
 
 ```sh

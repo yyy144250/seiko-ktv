@@ -165,6 +165,7 @@ header{height:73px;display:flex;align-items:center;justify-content:space-between
 .video-select button{white-space:nowrap;font-size:12px}
 /* 提示条、预览说明、模型列表 */
 .notice{display:flex;justify-content:space-between;align-items:center;background:#e9fbf3;border:1px solid #c8efdc;border-radius:16px;font-size:12px;padding:9px 14px;margin-top:14px;color:#3d8a68}
+.lyrics-lock{border:0;margin:0;padding:0;min-width:0}
 .notice.error{background:#ffe8ee;border-color:#f5c2d0;color:#c24b6d}
 .notice button{padding:0 0 0 15px;background:transparent;border:0;color:inherit;font-size:20px}
 .preview-note{font-size:11px;background:#fff4d8;color:#a07830;padding:8px 13px;margin-top:14px;border-radius:12px}
