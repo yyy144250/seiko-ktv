@@ -20,6 +20,14 @@ def project():
     return json.loads((resource_root()/"docs/contracts/examples/project.json").read_text(encoding="utf-8"))
 
 
+# Windows 盘符绝对路径也是合法的外部素材位置，导出时不能只接受 POSIX 的 /...。
+def test_windows_drive_letter_external_path(project):
+    project["assets"][0]["location"] = {"kind": "external", "path": r"D:\media\song.mp4"}
+    validate(project)
+    project["assets"][0]["location"]["path"] = "D:/media/song.mp4"
+    validate(project)
+
+
 # 同一行里的注音区间不能互相重叠。
 def test_invalid_reading_overlap(project):
     project["lines"][0]["readings"][1]["start"] = 1

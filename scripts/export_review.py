@@ -101,12 +101,12 @@ def main():
     parser.add_argument('--check-only',action='store_true')
     parser.add_argument('--replace',action='store_true')
     args=parser.parse_args()
-    snapshot = json.loads(args.snapshot.read_text())
+    snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
     project = build_project(snapshot, args.snapshot.parent)
     review = snapshot['review']
     starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') is not False else None
     project_path=args.snapshot.parent/'project.json'
-    project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2))
+    project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2), encoding="utf-8")
     build_layout(project_path, vocal_starts=starts)  # Fail layout before starting the video encoder.
     if not args.check_only:
         result=export_video(project_path,args.destination,vocal_starts=starts,replace=args.replace)

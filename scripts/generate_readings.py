@@ -34,7 +34,7 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    result = generate(json.loads(args.input.read_text()))
+    result = generate(json.loads(args.input.read_text(encoding="utf-8")))
     with args.output.open('x', encoding='utf-8') as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2)
 

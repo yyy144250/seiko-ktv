@@ -89,7 +89,7 @@ def main():
     inference_started = time.monotonic()
     result, options = transcribe_pcm(pcm, local_model)
     finished = time.monotonic()
-    (args.output / "raw-model.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    (args.output / "raw-model.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if offset_samples:
         # 裁掉开头后，模型时间是相对裁切后音频的；加回 offset 才回到原文件时间轴。
         for segment in result["segments"]:
@@ -98,7 +98,7 @@ def main():
             for word in segment.get("words", []):
                 word["start"] += offset_samples/16000
                 word["end"] += offset_samples/16000
-    (args.output / "raw.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    (args.output / "raw.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     duration = source_samples / 16000
     candidates = []
     for segment in result["segments"]:
@@ -114,15 +114,15 @@ def main():
                            "startUs": round(start*1e6), "endUs": round(end*1e6),
                            "source": "asr", "confirmed": False, "issues": issues,
                            "scores": {key: segment.get(key) for key in ("avg_logprob", "no_speech_prob", "compression_ratio")}})
-    (args.output / "candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2) + "\n")
-    (args.output / "lyrics.txt").write_text("\n".join(c["surface"] for c in candidates) + "\n")
+    (args.output / "candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (args.output / "lyrics.txt").write_text("\n".join(c["surface"] for c in candidates) + "\n", encoding="utf-8")
     # Keep raw results regardless of invalid model timing. Do not silently
     # repair or omit invalid segments when producing an exportable sidecar.
     valid_times = all("invalid-time-range" not in c["issues"] for c in candidates)
     if valid_times:
         (args.output / "draft.srt").write_text("\n\n".join(
             f"{i+1}\n{srt_time(c['startUs']/1e6)} --> {srt_time(c['endUs']/1e6)}\n{c['surface']}"
-            for i, c in enumerate(candidates)) + "\n")
+            for i, c in enumerate(candidates)) + "\n", encoding="utf-8")
     report = {**runtime_report(),
               "model": args.model, "modelRevision": local_model.name, "modelFiles": manifest,
               "inputSha256": digest(args.audio), "durationSeconds": duration,

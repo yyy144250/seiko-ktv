@@ -66,14 +66,14 @@
           "type": "object", "additionalProperties": false, "required": ["kind", "path"],
           "properties": {
             "kind": {"const": "project-relative"},
-            "path": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\u0000]+$"}
+            "path": {"type": "string", "minLength": 1, "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"}
           }
         },
         {
           "type": "object", "additionalProperties": false, "required": ["kind", "path"],
           "properties": {
             "kind": {"const": "external"},
-            "path": {"type": "string", "pattern": "^/[^\u0000]+$"}
+            "path": {"type": "string", "pattern": "^(?:/[^\\u0000]+|[A-Za-z]:[\\\\/][^\\u0000]+|\\\\\\\\[^\\u0000]+)$"}
           }
         }
       ]

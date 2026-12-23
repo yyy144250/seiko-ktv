@@ -123,6 +123,16 @@ def main():
     invalid = copy.deepcopy(project)
     invalid["assets"][0]["location"]["path"] = "../escape"
     invalid_cases.append(("relative path traversal", "project", invalid))
+    invalid = copy.deepcopy(project)
+    invalid["assets"][0]["location"]["path"] = "..\\escape"
+    invalid_cases.append(("windows relative path traversal", "project", invalid))
+    windows = copy.deepcopy(project)
+    windows["assets"][0]["location"] = {"kind": "external", "path": r"D:\media\song.mp4"}
+    validators["project"].validate(windows)
+    print("PASS windows drive-letter external path")
+    windows["assets"][0]["location"]["path"] = "D:/media/song.mp4"
+    validators["project"].validate(windows)
+    print("PASS windows slash external path")
     start = load(CONTRACTS / "examples" / "job-start.json")
     invalid = copy.deepcopy(start)
     invalid["protocolVersion"] = 2

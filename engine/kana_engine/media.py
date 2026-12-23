@@ -222,7 +222,7 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
     with tempfile.TemporaryDirectory(prefix=".kana-export-", dir=destination.parent) as tmp:
         tmp = Path(tmp)
         (tmp/"subtitles.ass").write_text(ass, encoding="utf-8")
-        (tmp/"layout.json").write_text(json.dumps(layout, ensure_ascii=False, indent=2))
+        (tmp/"layout.json").write_text(json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8")
         (tmp/"fonts").mkdir()
         (tmp/"fonts"/font.name).write_bytes(font.read_bytes())
         temporary = tmp/"video.mp4"

@@ -23,9 +23,9 @@
           "required": ["lyricsRevision", "timingRevision", "readingRevision", "styleRevision"],
           "properties": {"lyricsRevision": {"$ref": "#/$defs/integer"}, "timingRevision": {"$ref": "#/$defs/integer"}, "readingRevision": {"$ref": "#/$defs/integer"}, "styleRevision": {"$ref": "#/$defs/integer"}}
         },
-        "inputManifestPath": {"type": "string", "pattern": "^/[^\u0000]+$"},
+        "inputManifestPath": {"type": "string", "pattern": "^(?:/[^\\u0000]+|[A-Za-z]:[\\\\/][^\\u0000]+|\\\\\\\\[^\\u0000]+)$"},
         "inputDigest": {"$ref": "#/$defs/hash"},
-        "outputDir": {"type": "string", "pattern": "^/[^\u0000]+$"}
+        "outputDir": {"type": "string", "pattern": "^(?:/[^\\u0000]+|[A-Za-z]:[\\\\/][^\\u0000]+|\\\\\\\\[^\\u0000]+)$"}
       },
       "required": ["jobId", "attemptId", "stage", "projectRevision", "revisions", "inputManifestPath", "inputDigest", "outputDir"]
     },
@@ -64,7 +64,7 @@
     "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "stage": {"enum": ["media.prepare", "audio.separate", "lyrics.import", "lyrics.transcribe", "readings.generate", "lyrics.align", "subtitles.layout", "video.proof", "video.export"]},
-    "relativePath": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\u0000]+$"},
+    "relativePath": {"type": "string", "minLength": 1, "pattern": "^(?![/\\\\])(?![A-Za-z]:)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"},
     "file": {
       "type": "object", "additionalProperties": false, "required": ["path", "sha256", "byteSize", "mediaType"],
       "properties": {"path": {"$ref": "#/$defs/relativePath"}, "sha256": {"$ref": "#/$defs/hash"}, "byteSize": {"$ref": "#/$defs/integer"}, "mediaType": {"type": "string", "minLength": 1}}

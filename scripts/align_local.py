@@ -48,13 +48,13 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     if args.lyrics.suffix == ".json":
-        data = json.loads(args.lyrics.read_text())
+        data = json.loads(args.lyrics.read_text(encoding="utf-8"))
         lines = data if isinstance(data, list) else data.get("lines", data.get("candidate", {}).get("lines"))
         if not isinstance(lines, list):
             raise ValueError("Expected lyric candidate lines")
         lines = [dict(line) for line in lines]
     else:
-        lines = [{"id": f"line-{i}", "surface": text.strip()} for i, text in enumerate(args.lyrics.read_text().splitlines()) if text.strip()]
+        lines = [{"id": f"line-{i}", "surface": text.strip()} for i, text in enumerate(args.lyrics.read_text(encoding="utf-8").splitlines()) if text.strip()]
     if not lines or any(not line["surface"].strip() or "\n" in line["surface"] for line in lines):
         raise ValueError("Expected non-empty single-line lyric occurrences")
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -88,7 +88,7 @@ def main():
     if result is None:
         raise EngineError("ALIGNMENT_INCOMPLETE", "No alignment result")
     data = result.to_dict()
-    (args.output/"raw.json").write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n")
+    (args.output/"raw.json").write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
     report = {"provider": alignment_provider(), "providerVersion": version("stable-ts"),
               "device": device.get("device"), "computeType": device.get("compute_type"),
               "fallback": device.get("fallback"),
@@ -104,7 +104,7 @@ def main():
         if args.asr_windows:
             for candidate in candidates:
                 candidate["issues"].append("depends-on-asr-window")
-        (args.output/"candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2)+"\n")
+        (args.output/"candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
         report["status"] = "failed-validation" if any(
             set(c["issues"]) & {"invalid-time-range", "overlapping-time-range"} for c in candidates
         ) else "needs-review"

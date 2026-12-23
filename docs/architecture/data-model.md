@@ -33,7 +33,7 @@ v0.1 建议使用本地磁盘。不承诺云盘、网络文件系统的原子性
 
 ### Asset
 
-每个媒体资产有稳定 ID、角色、引用位置、SHA-256、字节数、持续时间和时间映射。`location` 使用带类型联合：`project-relative` 的相对路径或 `external` 的绝对路径。外部路径只在 Main 和项目文件中使用，Renderer 获取资产 ID 和展示名。
+每个媒体资产有稳定 ID、角色、引用位置、SHA-256、字节数、持续时间和时间映射。`location` 使用带类型联合：`project-relative` 的相对路径或 `external` 的绝对路径。绝对路径包括 POSIX 的 `/...`、Windows 盘符路径（`D:\...` 或 `D:/...`）和 UNC 路径。外部路径只在 Main 和项目文件中使用，Renderer 获取资产 ID 和展示名。
 
 `origin` 区分用户素材与可重建产物。计算的 stems 通过 `artifactId` 关联 Artifact 清单；更换源文件即使路径相同，也要重新校验 hash。文件大小/mtime 只用于快速失效检测，不能替代最终 hash。
 
