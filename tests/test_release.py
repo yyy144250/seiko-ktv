@@ -13,7 +13,7 @@ from build_metadata import worker_source_digest, verify_worker, sha256
 from publish_release import select_draft, verify_release_directory
 from assemble_release import assemble, expected_assets
 from prepare_native import download, find_windows_libass, pe_imports, windows_native_path, windows_path_entries
-from package_desktop import install_app_icon
+from package_desktop import ensure_electron_runtime, install_app_icon
 
 
 def fixture(tmp_path):
@@ -136,6 +136,12 @@ def test_windows_path_helpers_restore_git_bash_and_drive_letter_paths():
         r'C:\hostedtoolcache\Python',
         r'D:\a\_temp\msys64\ucrt64\bin',
     ]
+
+
+# npm ci 之后如果还没有 Electron 包，打包必须明确失败，不能去复制空的 dist。
+def test_ensure_electron_runtime_requires_npm_install(tmp_path):
+    with pytest.raises(SystemExit, match='npm ci'):
+        ensure_electron_runtime(tmp_path)
 
 
 # setup-msys2 把安装根目录传进来时，要能在 ucrt64/bin 下找到 libass-9.dll。

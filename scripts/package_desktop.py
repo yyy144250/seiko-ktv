@@ -64,6 +64,23 @@ ROOT=Path(__file__).resolve().parents[1]
 APP_ICON=ROOT/'resources/macos/seiko.icns'
 APP_ICON_PNG=ROOT/'resources/macos/seiko.png'
 
+def ensure_electron_runtime(desktop):
+    """Download the Electron binary if npm ci did not install it.
+
+    Electron 42 起不再使用 postinstall 下载运行时，第一次执行 electron
+    或 install.js 才会把平台对应的二进制放到 node_modules/electron/dist。
+    打包脚本直接复制 dist，所以必须在复制前显式安装。
+    """
+    desktop=Path(desktop).resolve()
+    installer=desktop/'node_modules/electron/install.js'
+    if not installer.is_file():
+        raise SystemExit('Electron package missing; run npm ci in apps/desktop')
+    subprocess.run(['node', str(installer)], cwd=desktop, check=True)
+    runtime=desktop/'node_modules/electron/dist'
+    expected=runtime/'Electron.app' if sys.platform=='darwin' else runtime/'electron.exe'
+    if not expected.exists():
+        raise SystemExit(f'Electron runtime missing after install: {expected}')
+
 def install_app_icon(resources, icon=APP_ICON, png=APP_ICON_PNG):
     if not icon.is_file():raise SystemExit(f'Missing app icon: {icon}')
     if not png.is_file():raise SystemExit(f'Missing dock icon: {png}')
@@ -99,6 +116,8 @@ def main():
         if file and file.exists():raise SystemExit(f'Output already exists: {file}')
     desktop=ROOT/'apps/desktop'
     subprocess.run(['npm','run','build'],cwd=desktop,check=True)
+    # Electron 42 起不再在 npm ci 的 postinstall 里下载运行时，打包前要显式安装。
+    ensure_electron_runtime(desktop)
     # Electron.app 是模板骨架；后面会改名、换图标、塞进业务代码和 worker。
     shutil.copytree(desktop/'node_modules/electron/dist/Electron.app',args.output,symlinks=True)
     contents=args.output/'Contents';resources=contents/'Resources';app=resources/'app'

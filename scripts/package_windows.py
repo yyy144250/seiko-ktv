@@ -50,6 +50,7 @@ from pathlib import Path
 
 from version import synchronize
 from build_metadata import verify_worker, source_commit, require_clean, sha256
+from package_desktop import ensure_electron_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ICON = ROOT / 'resources/macos/seiko.png'
@@ -82,9 +83,9 @@ def main():
             raise SystemExit(f'Output already exists: {file}')
     desktop = ROOT / 'apps/desktop'
     subprocess.run(['npm', 'run', 'build'], cwd=desktop, check=True, shell=True)
+    # Electron 42 起 npm ci 不会下载 electron.exe，打包前要显式安装运行时。
+    ensure_electron_runtime(desktop)
     electron = desktop / 'node_modules/electron/dist'
-    if not (electron / 'electron.exe').is_file():
-        raise SystemExit('Windows Electron runtime missing; run npm ci in apps/desktop on Windows')
     shutil.copytree(electron, args.output)
     (args.output / 'electron.exe').rename(args.output / 'seiko.exe')
     resources = args.output / 'resources'
