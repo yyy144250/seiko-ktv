@@ -52,6 +52,25 @@ NATIVE_SUFFIXES = {'.dylib', '.dll'}
 NATIVE_EXECUTABLES = {'ffmpeg', 'ffprobe', 'ffmpeg.exe', 'ffprobe.exe'}
 
 
+MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
+
+
+def sign_macos_worker(worker):
+    """给 worker 目录里的 Mach-O 做 ad-hoc 签名。
+
+    PyInstaller 从 hosted Python 拷出 `Python.framework` 后，原签名常常失效。
+    `audit_bundle.py` 会对每个 Mach-O 执行 `codesign --verify`，不重新签名就会失败。
+    必须在写 `build.json` 之前签名，因为签名会改变可执行文件的 sha256。
+    """
+    for path in worker.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as stream:
+            magic = stream.read(4)
+        if magic in MACHO_MAGICS:
+            subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+
+
 def native_binaries():
     """收集要打进 worker `native/` 的可执行文件和同目录动态库。
 
@@ -139,6 +158,8 @@ def main():
         if source_digest != worker_source_digest():
             raise RuntimeError('Worker sources changed during build; rebuild before packaging')
         worker=root/'dist/seiko-worker'
+        if sys.platform == 'darwin':
+            sign_macos_worker(worker)
         (worker/'build.json').write_text(json.dumps({'version':version,'sourceDigest':source_digest,
             'sourceCommit':source_commit(),'executableSha256':sha256(worker/executable_name('seiko-worker')),
             'platform':sys.platform},indent=2)+'\n')

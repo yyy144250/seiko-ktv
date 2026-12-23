@@ -376,22 +376,91 @@ def pe_imports(path):
     return names
 
 
+def windows_native_path(value):
+    """把 Git Bash 的 `/d/a/...` 路径转成 Windows 的 `D:\\a\\...`。
+
+    输入：value，可能是 Windows 路径或 Git Bash 路径。
+    输出：尽量可被 Windows Python 打开的路径字符串。
+    失败：无。无法识别时原样返回。
+    """
+    text = str(value).strip().strip('"')
+    if len(text) >= 3 and text[0] == "/" and text[2] == "/" and text[1].isalpha():
+        return text[1].upper() + ":" + text[2:].replace("/", "\\")
+    return text
+
+
+def windows_path_entries(path_value):
+    """拆分 PATH。Git Bash 用 `:`，Windows Python 默认的 `os.pathsep` 是 `;`。"""
+    entries = []
+    for chunk in str(path_value or "").replace(";", ":").split(":"):
+        # `C:\foo` 被上面按 `:` 拆开后，盘符会单独成一段，需要拼回去。
+        if len(chunk) == 1 and chunk.isalpha() and entries and entries[-1] == "":
+            entries[-1] = chunk
+            continue
+        if len(chunk) == 1 and chunk.isalpha():
+            entries.append(chunk)
+            continue
+        if entries and len(entries[-1]) == 1 and entries[-1].isalpha() and chunk.startswith(("\\", "/")):
+            entries[-1] = entries[-1] + ":" + chunk
+            continue
+        if chunk:
+            entries.append(chunk)
+    return [windows_native_path(item) for item in entries if item]
+
+
+def msys2_bin_directories(prefix):
+    """根据 MSYS2 根目录或 bin 目录，列出可能放 libass DLL 的路径。"""
+    root = Path(windows_native_path(prefix))
+    return [
+        root / "bin",
+        root,
+        root / "ucrt64" / "bin",
+        root / "mingw64" / "bin",
+        root / "clang64" / "bin",
+    ]
+
+
 def find_windows_libass():
-    """在 MSYS2 或 PATH 中查找 Windows libass DLL 所在目录。"""
+    """在 MSYS2 或 PATH 中查找 Windows libass DLL 所在目录。
+
+    GitHub Actions 的 `setup-msys2` 默认把 MSYS2 装到 runner 临时目录，
+    不是 `C:\\msys64`。默认 `path-type: minimal` 也不会把 `ucrt64\\bin`
+    加进后续 bash 步骤的 PATH。因此这里要同时查环境变量、常见安装位置
+    和 runner 临时目录。
+    """
     names = ("libass-9.dll", "libass.dll", "ass.dll")
     directories = []
-    prefix = os.environ.get("KANA_MSYS2_PREFIX") or os.environ.get("MSYS2_PREFIX")
-    if prefix:
-        directories.append(Path(prefix) / "bin")
-        directories.append(Path(prefix))
-    directories += [Path(r"C:\msys64\ucrt64\bin"), Path(r"C:\msys64\mingw64\bin")]
-    directories += [Path(item) for item in os.environ.get("PATH", "").split(os.pathsep) if item]
+    for key in ("KANA_MSYS2_PREFIX", "MSYS2_PREFIX", "MSYS2_LOCATION"):
+        prefix = os.environ.get(key)
+        if prefix:
+            directories.extend(msys2_bin_directories(prefix))
+    for prefix in (r"C:\msys64", r"D:\msys64"):
+        directories.extend(msys2_bin_directories(prefix))
+    for temp in (os.environ.get("RUNNER_TEMP"), os.environ.get("TEMP"), r"D:\a\_temp"):
+        if not temp:
+            continue
+        temp_root = Path(windows_native_path(temp))
+        directories.extend(msys2_bin_directories(temp_root / "msys64"))
+        if temp_root.is_dir():
+            directories.extend(path.parent for path in temp_root.glob("setup-msys2-*/msys64/ucrt64/bin"))
+            directories.extend(path.parent for path in temp_root.glob("**/ucrt64/bin/libass-9.dll"))
+    directories += [Path(item) for item in windows_path_entries(os.environ.get("PATH", ""))]
+    seen = set()
+    searched = []
     for directory in directories:
+        key = str(directory).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        searched.append(str(directory))
         for name in names:
             candidate = directory / name
             if candidate.is_file():
                 return directory, candidate
-    raise SystemExit("Windows libass DLL not found; install MSYS2 package mingw-w64-ucrt-x86_64-libass")
+    raise SystemExit(
+        "Windows libass DLL not found; install MSYS2 package mingw-w64-ucrt-x86_64-libass. "
+        "Searched: " + "; ".join(searched[:12])
+    )
 
 
 def bundle_windows_libass(output):

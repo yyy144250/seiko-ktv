@@ -12,7 +12,7 @@ from version import synchronize, release_version
 from build_metadata import worker_source_digest, verify_worker, sha256
 from publish_release import select_draft, verify_release_directory
 from assemble_release import assemble, expected_assets
-from prepare_native import download, pe_imports
+from prepare_native import download, find_windows_libass, pe_imports, windows_native_path, windows_path_entries
 from package_desktop import install_app_icon
 
 
@@ -127,3 +127,25 @@ def test_pe_imports_reject_non_pe_files(tmp_path):
     path=tmp_path/'not-a-dll.bin';path.write_bytes(b'not pe')
     with pytest.raises(ValueError, match='Not a PE file'):
         pe_imports(path)
+
+
+# Git Bash 路径和被拆开的 Windows PATH 都要能还原，否则 CI 找不到 MSYS2 的 DLL。
+def test_windows_path_helpers_restore_git_bash_and_drive_letter_paths():
+    assert windows_native_path('/d/a/_temp/msys64/ucrt64/bin') == r'D:\a\_temp\msys64\ucrt64\bin'
+    assert windows_path_entries(r'C:\hostedtoolcache\Python;D:\a\_temp\msys64\ucrt64\bin') == [
+        r'C:\hostedtoolcache\Python',
+        r'D:\a\_temp\msys64\ucrt64\bin',
+    ]
+
+
+# setup-msys2 把安装根目录传进来时，要能在 ucrt64/bin 下找到 libass-9.dll。
+def test_find_windows_libass_uses_msys2_location_prefix(tmp_path, monkeypatch):
+    dll = tmp_path/'ucrt64'/'bin'/'libass-9.dll'
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(b'dll')
+    monkeypatch.setenv('KANA_MSYS2_PREFIX', str(tmp_path))
+    monkeypatch.delenv('MSYS2_PREFIX', raising=False)
+    monkeypatch.delenv('MSYS2_LOCATION', raising=False)
+    directory, library = find_windows_libass()
+    assert library == dll
+    assert directory == dll.parent
