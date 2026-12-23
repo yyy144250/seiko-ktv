@@ -51,7 +51,7 @@ export function attachVideos(state, videos) {
     version:1,revision:0,projectId:randomUUID(),title:songTitle(item.name),text:'',
     source:'paste',video:item,candidates:[]
   }));
-  return {...state,video,importedSubtitles:null,
+  return {...state,video,importedSubtitles:null,importedInstrumental:null,
     title:state.title || (state.text ? '' : songTitle(video.name)),
     songs:[...additions,...(state.songs??[])]};
 }

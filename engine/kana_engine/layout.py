@@ -16,6 +16,7 @@ Electron 通过 `python-runner.mjs` 启动 `scripts/export_review.py`：先
 """
 
 import json
+import unicodedata
 from pathlib import Path
 
 import regex
@@ -77,6 +78,47 @@ def fill_windows(start, end, count):
     """
     points = [start + (end-start)*i//count for i in range(count+1)]
     return iter(zip(points, points[1:]))
+
+
+def _canonical(text):
+    """去掉空白后的 NFC 文本，用来把对齐词拼回歌词组。"""
+    return "".join(unicodedata.normalize("NFC", text or "").split())
+
+
+def fill_windows_from_words(start, end, group_texts, words):
+    """用对齐词时间给每个排版组分配填色窗口。对不上时返回 None，调用方退回均分。
+
+    输入：start/end 为句级厘秒；group_texts 为各组正文；words 含 text/startUs/endUs。
+    输出：与 group_texts 等长的 `(onset, finish)` 厘秒列表，或 None。
+    """
+    if not group_texts or not words:
+        return None
+    windows, index, consumed = [], 0, ""
+    for group in group_texts:
+        need = _canonical(group)
+        if not need:
+            windows.append((start, start))
+            continue
+        text, word_start, word_end = "", None, None
+        while index < len(words) and len(_canonical(text)) < len(need):
+            word = words[index]
+            index += 1
+            if not isinstance(word.get("startUs"), int) or not isinstance(word.get("endUs"), int):
+                return None
+            if word_start is None:
+                word_start = word["startUs"]
+            word_end = word["endUs"]
+            text += word.get("text") or ""
+        if _canonical(text) != need or word_start is None or word_end is None:
+            return None
+        consumed += need
+        onset = max(start, (word_start + 5000) // 10000)
+        finish = min(end, max(onset + 1, (word_end + 5000) // 10000))
+        windows.append((onset, finish))
+    leftover = _canonical("".join((word.get("text") or "") for word in words[index:]))
+    if leftover or consumed != _canonical("".join(group_texts)):
+        return None
+    return windows
 
 
 def row_width(items, gap):
@@ -268,13 +310,26 @@ def append_countdown(script, plan, x, y, radius, gap, style):
     return script
 
 
-def build_layout(project_path, *, vocal_starts=None):
+def _block_y(style, total_h):
+    """按 style.position 计算字幕块顶部 y。缺省贴底。"""
+    position = style.get("position", "bottom")
+    if position == "top":
+        return style["safeMarginYPx"]
+    if position == "middle":
+        return max(style["safeMarginYPx"], (style["canvasHeight"] - total_h) / 2)
+    return style["canvasHeight"] - style["safeMarginYPx"] - total_h
+
+
+def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=None):
     """校验工程、测量字形、排版，并生成 layout 字典与 ASS 脚本。
 
     输入：
     - project_path：工程 JSON 路径。
     - vocal_starts：可选，`lineId -> 开唱微秒`。传入后按卡拉 OK 填色，
       并用开唱时间计算倒计时；不传则用 Cue 的 `startUs`，字幕静态显示。
+    - fill_words：可选，`lineId -> [{text,startUs,endUs}]`。能映射到排版组时
+      用声学词时间填色，否则退回均分。
+    - overlays：可选，`lineId -> {romaji, translation, chorus}`，画在主字幕旁。
     输出：三元组 `(layout, script, font)`。
     - layout：含画布尺寸、每句 runs（像素坐标）、countdowns。Cue 时间仍为
       微秒；runs 里的 `fillCs` 为厘秒。
@@ -332,8 +387,8 @@ def build_layout(project_path, *, vocal_starts=None):
         placed = []
         if layout_mode == "single":
             for item in prepared:
-                y = s["canvasHeight"] - s["safeMarginYPx"] - item["total_h"]
-                if y < s["safeMarginYPx"]:
+                y = _block_y(s, item["total_h"])
+                if y < s["safeMarginYPx"] * 0.35 or y + item["total_h"] > s["canvasHeight"] - s["safeMarginYPx"] * 0.35:
                     raise EngineError("LAYOUT_OVERFLOW", "Subtitle block exceeds vertical safe area")
                 item.update(x=None, y=y, side="center", visible_start=item["cue"]["startUs"], visible_end=item["cue"]["endUs"])
                 placed.append(item)
@@ -360,17 +415,18 @@ def build_layout(project_path, *, vocal_starts=None):
                 if visible_end <= visible_start:
                     raise EngineError("LAYOUT_OVERFLOW", "Paired subtitle window is empty")
                 if not right:
-                    y = s["canvasHeight"] - s["safeMarginYPx"] - left["total_h"]
-                    if y < s["safeMarginYPx"]:
+                    y = _block_y(s, left["total_h"])
+                    if y < s["safeMarginYPx"] * 0.35 or y + left["total_h"] > s["canvasHeight"] - s["safeMarginYPx"] * 0.35:
                         raise EngineError("LAYOUT_OVERFLOW", "Subtitle block exceeds vertical safe area")
                     left.update(x=None, y=y, side="center", visible_start=visible_start, visible_end=visible_end)
                     placed.append(left)
                 else:
-                    right_bottom = s["canvasHeight"] - s["safeMarginYPx"]
                     drop = max(pair_drop, right["total_h"] + max(28, s["fontSizePx"] * 0.55))
-                    left_y = right_bottom - drop - left["total_h"]
-                    right_y = right_bottom - right["total_h"]
-                    if left_y < s["safeMarginYPx"] or right_y < s["safeMarginYPx"]:
+                    pair_h = max(left["total_h"], drop + right["total_h"])
+                    left_y = _block_y(s, pair_h)
+                    right_y = left_y + drop
+                    right_bottom = right_y + right["total_h"]
+                    if left_y < s["safeMarginYPx"] * 0.35 or right_bottom > s["canvasHeight"] - s["safeMarginYPx"] * 0.35:
                         raise EngineError("LAYOUT_OVERFLOW", "Subtitle block exceeds vertical safe area")
                     right_x = s["canvasWidth"] - s["safeMarginXPx"] - right["width"]
                     if right_x < s["safeMarginXPx"]:
@@ -422,10 +478,12 @@ def build_layout(project_path, *, vocal_starts=None):
             windows = None
             if vocal_starts is not None:
                 # 填色从开唱厘秒开始，且不得早于 Cue 量化起点；若开唱已不早于
-                # 句末，则退回静态显示。
+                # 句末，则退回静态显示。有词时间时优先按词窗口填色。
                 vocal = max(start, (vocal_starts[cue["lineId"]] + 5000)//10000)
                 if vocal < end:
-                    windows = fill_windows(vocal, end, sum(map(len, item["rows"])))
+                    group_texts = [unit["text"] for row in item["rows"] for unit in row]
+                    mapped = fill_windows_from_words(vocal, end, group_texts, (fill_words or {}).get(cue["lineId"]))
+                    windows = iter(mapped) if mapped else fill_windows(vocal, end, len(group_texts))
             if item["side"] == "center":
                 x_for_row = lambda row, width=s["canvasWidth"], gap=gap: (width - row_width(row, gap))/2
             else:
@@ -433,6 +491,26 @@ def build_layout(project_path, *, vocal_starts=None):
                 x_for_row = lambda row, origin=origin: origin
             runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows, visible_start, visible_end, end)
             script += chunk
+            extra = (overlays or {}).get(cue["lineId"]) or {}
+            overlay_y = item["y"] + item["total_h"] + max(8, s["rubySizePx"] * 0.35)
+            overlay_size = max(18, s["rubySizePx"] * 0.85)
+            for kind in ("chorus", "romaji", "translation"):
+                text = (extra.get(kind) or "").strip()
+                if not text:
+                    continue
+                metrics = renderer.measure(text, overlay_size, s["outlinePx"])
+                width = metrics[2]
+                if item["side"] == "center":
+                    left = (s["canvasWidth"] - width) / 2
+                elif item["side"] == "right":
+                    left = s["canvasWidth"] - s["safeMarginXPx"] - width
+                else:
+                    left = item["x"] if item["x"] is not None else s["safeMarginXPx"]
+                run = {"kind": kind, "text": text, "x": left - metrics[0], "y": overlay_y, "size": overlay_size,
+                       "bounds": [left, overlay_y + metrics[1], width, metrics[3]]}
+                runs.append(run)
+                script += event(text, run["x"], run["y"], overlay_size, visible_start, visible_end, s["textColor"])
+                overlay_y += metrics[3] + max(4, overlay_size * 0.2)
             output["cues"].append({"id": cue["id"], "lineId": cue["lineId"], "startUs": cue["startUs"], "endUs": cue["endUs"],
                                    "visibleStartUs": item["visible_start"], "visibleEndUs": item["visible_end"], "side": item["side"], "runs": runs})
             if s.get("countdown"):

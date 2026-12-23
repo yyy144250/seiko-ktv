@@ -14,6 +14,17 @@
 .video-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff;background:#2a203099;font-size:13px}
 /* 字幕叠加：单句居中；pair 时左句靠左、右句靠右 */
 .subtitle-overlay{position:absolute;bottom:54px;left:4%;right:4%;text-align:center;color:white;font-size:18px;line-height:2;pointer-events:none;text-shadow:0 1px 3px #000,1px 0 2px #000,-1px 0 2px #000}
+.subtitle-overlay.pos-top{bottom:auto;top:8%}
+.subtitle-overlay.pos-middle{bottom:auto;top:40%}
+.overlay-extra{display:block;font-size:.62em;opacity:.92}
+@font-face{font-family:"Noto Sans CJK JP";src:url("../../../resources/fonts/NotoSansCJKjp-Regular.otf") format("opentype");font-weight:400;font-style:normal;font-display:block}
+.layout-overlay{position:absolute;inset:0;pointer-events:none}
+.layout-overlay>div>span{position:absolute;color:#fff;white-space:pre;line-height:1;font-family:"Noto Sans CJK JP",sans-serif}
+.layout-line{position:absolute;display:flex;align-items:flex-end;white-space:pre;line-height:1;font-family:"Noto Sans CJK JP",sans-serif}
+.layout-unit{position:relative;display:inline-flex;flex-direction:column;align-items:center;justify-content:flex-end}
+.layout-ruby{line-height:1;margin-bottom:.08em}
+.layout-fill{position:absolute;inset:0;display:inline-flex;flex-direction:column;align-items:center;justify-content:flex-end;pointer-events:none}
+.video-stage{container-type:size}
 .subtitle-overlay rt{font-size:10px}
 .subtitle-overlay.pair{display:block;text-align:left;left:4%;right:4%;bottom:52px;min-height:0;font-size:16px;line-height:1.55}
 .subtitle-overlay .pair-left,.subtitle-overlay .pair-right{display:block;width:max-content;max-width:100%}

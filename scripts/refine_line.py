@@ -51,8 +51,10 @@ def main():
     cue=candidates[0]
     if not 0<=cue['startUs']<cue['endUs']<=end-start:raise ValueError('局部对齐返回无效时间')
     # 对齐结果相对 window.wav；加回 start 才回到整曲时间轴。
+    words=[{**word,'startUs':word['startUs']+start,'endUs':word['endUs']+start} for word in cue.get('words') or []]
     proposal={'id':line['id'],'surface':line['surface'],'startUs':cue['startUs']+start,'endUs':cue['endUs']+start,
               'readings':propose(line['surface']),'issues':cue.get('issues',[]),'window':{'startUs':start,'endUs':end}}
+    if words: proposal['words']=words
     (output/'proposal.json').write_text(json.dumps(proposal,ensure_ascii=False,indent=2), encoding="utf-8")
 
 

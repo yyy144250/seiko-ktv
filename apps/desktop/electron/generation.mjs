@@ -27,12 +27,12 @@ const separatorModel = SEPARATOR_MODEL;
 /**
  * 校验并规范化生成选项。
  *
- * 输入：value.align 必须是 boolean；audio 为 'separate' 或 'original'；model 必须是已知 ASR 模型。
+ * 输入：value.align 必须是 boolean；audio 为 'separate'、'original' 或 'imported'；model 必须是已知 ASR 模型。
  * 输出：{align, audio, model}，model 收成规范 id。
  * 为什么检查：UI 传来的选项会写进 result.json 并传给 Python，非法值不能进入长任务。
  */
 export function generationOptions(value) {
-  if (!value || typeof value.align !== 'boolean' || !['separate', 'original'].includes(value.audio)
+  if (!value || typeof value.align !== 'boolean' || !['separate', 'original', 'imported'].includes(value.audio)
       || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
   return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model)};
 }
@@ -127,13 +127,18 @@ async function reuseStems(storage, directory, video, signal, modelHash) {
  */
 // Orchestration owns status and never edits the user's accepted lyric draft.
 // Persist after each phase so completed work remains visible on partial failure.
-export async function generateArtifacts({root, storage, video, text, options, signal, runPython, publish, importedCues}) {
+export async function generateArtifacts({root, storage, video, text, options, signal, runPython, publish, importedCues, importedInstrumental}) {
   options = generationOptions(options);
   text = cleanText(text);
   const lines = lyricLines(text);
   if (!video?.metadata?.sha256 || !video.metadata.audioCodec) throw new Error('请先完成有音轨的 MV 素材检测');
   if (!lines.length) throw new Error('请先准备歌词');
   if (lines.length > 2000) throw new Error('单次生成最多支持 2000 行歌词');
+  if (options.audio === 'imported') {
+    if (!importedInstrumental?.path) throw new Error('请先导入自备伴奏');
+    if (Math.abs((importedInstrumental.durationUs || 0) - video.metadata.durationUs) > 50000)
+      throw new Error('导入伴奏与视频时长不一致，请使用与这支 MV 等长的伴奏');
+  }
   const id = randomUUID(), directory = path.join(storage, 'generations', id);
   await mkdir(directory, {recursive: true});
   const result = {id, videoId: video.id, videoName: video.name, videoSha256: video.metadata.sha256,
@@ -143,7 +148,7 @@ export async function generateArtifacts({root, storage, video, text, options, si
       {id: 'readings', label: '生成平假名', status: 'pending'},
       // 保留原声且（不对齐，或已有导入时间轴）时，不必分离；对齐阶段仍可能需要抽取的音轨，
       // 但 original 路径会在 phase 2 里准备 audio.wav。
-      {id: 'separation', label: '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
+      {id: 'separation', label: options.audio === 'imported' ? '导入伴奏' : '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
       {id: 'alignment', label: importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
     ], artifacts: []};
   // 原子提交：先写 tmp 再 rename 成 result.json，然后把克隆交给 publish，避免调用方改到内部对象。
@@ -194,6 +199,19 @@ export async function generateArtifacts({root, storage, video, text, options, si
       await runPython('prepare_audio.py', [video.path, prepared], signal);
       analysisAudio = path.join(prepared, 'audio.wav');
       if (options.audio === 'original') { result.phases[2].message = '保留原声，已准备对齐音轨'; return; }
+      if (options.audio === 'imported') {
+        const stems = path.join(directory, 'stems');
+        await runPython('import_instrumental.py', [importedInstrumental.path, stems, '--duration-us', String(video.metadata.durationUs)], signal);
+        const report = JSON.parse(await readFile(path.join(stems, 'report.json'), 'utf8'));
+        const asset = report.artifacts.find(a => a.file === 'instrumental.wav');
+        if (!asset || Math.abs(asset.samples / asset.sampleRate * 1e6 - video.metadata.durationUs) > 50000
+            || !asset.channels || !(await stat(path.join(stems, 'instrumental.wav'))).size
+            || await hashFile(path.join(stems, 'instrumental.wav')) !== asset.sha256) throw new Error('导入伴奏缺失、校验失败或时长不匹配');
+        result.artifacts = [{name: 'instrumental.wav', relativePath: 'stems/instrumental.wav'}];
+        result.importedInstrumental = {name: importedInstrumental.name, sha256: importedInstrumental.sha256};
+        result.phases[2].message = '已使用导入的伴奏，对齐仍使用 MV 原声音轨';
+        return;
+      }
       try { await access(path.join(process.env.KANA_MODEL_DIR || path.join(root,'.local/models'), 'separator', separatorModel)); }
       catch { throw new Error('本地伴奏分离模型尚未安装，请安装模型或选择保留原声'); }
       const stems = path.join(directory, 'stems');
@@ -232,7 +250,7 @@ export async function generateArtifacts({root, storage, video, text, options, si
           && cue.startUs >= previousEnd && cue.startUs >= 0 && cue.startUs < cue.endUs && cue.endUs <= video.metadata.durationUs;
         if (Number.isSafeInteger(cue.endUs)) previousEnd = Math.max(previousEnd, cue.endUs);
         invalid ||= !valid;
-        return {...line, timing: {startUs: cue.startUs, endUs: cue.endUs, valid, issues: cue.issues || []}};
+        return {...line, timing: {startUs: cue.startUs, endUs: cue.endUs, valid, issues: cue.issues || [], ...(cue.words ? {words: cue.words} : {})}};
       });
       if (invalid || report.status === 'failed-validation') throw new Error('部分歌词时间无效，已保留结果与问题，不能直接用于成片');
       result.phases[3].status = 'needs-review';

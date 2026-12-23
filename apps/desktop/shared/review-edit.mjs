@@ -22,9 +22,9 @@ export function splitLine(review, index, offset, splitUs, newId) {
     throw new Error('请先将视频定位到本句起止时间之间，作为拆分时间');
   if (!points.slice(0,offset).join('').trim() || !points.slice(offset).join('').trim()) throw new Error('拆分后两句都必须有正文');
   const sourceIds = line.sourceIds || [line.id];
-  const left = {...line, sourceIds, surface:points.slice(0,offset).join(''), endUs:splitUs, confirmed:false,
+  const left = {...line, sourceIds, surface:points.slice(0,offset).join(''), endUs:splitUs, confirmed:false, words:undefined,
     readings:line.readings.filter(r => r.end <= offset)};
-  const right = {...line, id:newId, sourceIds, surface:points.slice(offset).join(''), startUs:splitUs, confirmed:false, paragraphBreakBefore:false,
+  const right = {...line, id:newId, sourceIds, surface:points.slice(offset).join(''), startUs:splitUs, confirmed:false, paragraphBreakBefore:false, words:undefined,
     readings:line.readings.filter(r => r.start >= offset).map(r => ({...r,start:r.start-offset,end:r.end-offset}))};
   return {...review,lines:[...review.lines.slice(0,index),left,right,...review.lines.slice(index+1)]};
 }
@@ -37,7 +37,9 @@ export function mergeLine(review, index) {
   const left=review.lines[index], right=review.lines[index+1];
   if (!left || !right) throw new Error('没有可以合并的下一句');
   const offset=Array.from(left.surface).length+1;
-  const merged={...left,surface:left.surface+' '+right.surface,endUs:right.endUs,confirmed:false,pairWithNext:right.pairWithNext,
+  const merged={...left,surface:left.surface+' '+right.surface,endUs:right.endUs,confirmed:false,pairWithNext:right.pairWithNext,words:undefined,
+    translation:[left.translation,right.translation].filter(Boolean).join(' ')||undefined,
+    chorus:[left.chorus,right.chorus].filter(Boolean).join(' ')||undefined,
     sourceIds:[...new Set([...(left.sourceIds||[left.id]),...(right.sourceIds||[right.id])])],
     readings:[...left.readings,...right.readings.map(r=>({...r,start:r.start+offset,end:r.end+offset}))]};
   return {...review,lines:[...review.lines.slice(0,index),merged,...review.lines.slice(index+2)]};

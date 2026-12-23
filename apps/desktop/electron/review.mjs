@@ -16,6 +16,23 @@
 import { cleanText } from './domain.mjs';
 import { sameGenerationInput } from './generation.mjs';
 import { leadInMs } from '../shared/timing.mjs';
+import { normalizeStyle, styleMissing } from '../shared/style.mjs';
+
+function copyWords(words) {
+  if (!Array.isArray(words) || !words.length || words.length > 4000) return undefined;
+  const copied = [];
+  for (const word of words) {
+    if (!word || typeof word.text !== 'string' || !Number.isSafeInteger(word.startUs) || !Number.isSafeInteger(word.endUs)) return undefined;
+    copied.push({text: word.text.slice(0, 200), startUs: word.startUs, endUs: word.endUs});
+  }
+  return copied;
+}
+
+function optionalText(value, max) {
+  if (value == null || value === '') return undefined;
+  const text = cleanText(String(value), max).trim();
+  return text || undefined;
+}
 
 /**
  * 确认指定 generation 仍是当前可校对的结果。
@@ -53,14 +70,21 @@ export function openReview(state, id) {
     const layout = existing.layout === 'single' || existing.layout === 'pair' ? existing.layout : 'pair';
     const countdown = typeof existing.countdown === 'boolean' ? existing.countdown : true;
     const karaoke = typeof existing.karaoke === 'boolean' ? existing.karaoke : true;
-    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke;
-    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, karaoke, revision:existing.revision+(migrated?1:0)};
+    const style = normalizeStyle(existing.style);
+    const showRomaji = existing.showRomaji === true, showTranslation = existing.showTranslation === true, showChorus = existing.showChorus === true;
+    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
+      || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined;
+    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
+      revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(), audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
+  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),
+    style:normalizeStyle(), showRomaji:false, showTranslation:false, showChorus:false,
+    audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
       readings:(l.readings || []).map(r=>({start:r.start, end:r.end, reading:r.reading})),
       startUs:Number.isSafeInteger(l.timing?.startUs) ? l.timing.startUs : null,
-      endUs:Number.isSafeInteger(l.timing?.endUs) ? l.timing.endUs : null, confirmed:false})),
+      endUs:Number.isSafeInteger(l.timing?.endUs) ? l.timing.endUs : null, confirmed:false,
+      ...(copyWords(l.timing?.words) ? {words: copyWords(l.timing.words)} : {})})),
   };
 }
 
@@ -87,6 +111,10 @@ export function validateReview(state, input) {
   const layout = input.layout === 'single' ? 'single' : 'pair';
   const countdown = input.countdown !== false;
   const lead = leadInMs(input.leadInMs);
+  const style = normalizeStyle(input.style);
+  if (input.showRomaji !== undefined && typeof input.showRomaji !== 'boolean') throw new Error('罗马字显示设置无效');
+  if (input.showTranslation !== undefined && typeof input.showTranslation !== 'boolean') throw new Error('译文显示设置无效');
+  if (input.showChorus !== undefined && typeof input.showChorus !== 'boolean') throw new Error('合唱显示设置无效');
   if (input.audio==='instrumental' && !generation.artifacts.some(a=>a.name==='instrumental.wav')) throw new Error('这次任务尚未生成伴奏');
   if (!Array.isArray(input.lines) || input.lines.length > 2000) throw new Error('校对最多支持 2000 行');
   const ids=new Set(), originalIds=new Set(generation.lines.map(l=>l.id));
@@ -112,14 +140,21 @@ export function validateReview(state, input) {
       if (!/^[\p{Script=Hiragana}\u3099\u309Aー ・]+$/u.test(reading)) throw new Error(`第 ${i+1} 行读音请填写平假名`);
       return {start:r.start,end:r.end,reading};
     });
-    const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,pairWithNext:i<input.lines.length-1&&line.pairWithNext!==false,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true};
+    const original = generation.lines.find(item => item.id === (line.sourceIds?.[0] || line.id));
+    const words = surface === original?.surface ? copyWords(line.words || original?.timing?.words) : undefined;
+    const translation = optionalText(line.translation, 2000);
+    const chorus = optionalText(line.chorus, 2000);
+    const romaji = optionalText(line.romaji, 2000);
+    const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,pairWithNext:i<input.lines.length-1&&line.pairWithNext!==false,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true,
+      ...(words?{words}:{}),...(translation?{translation}:{}),...(chorus?{chorus}:{}),...(romaji?{romaji}:{})};
     // A changed row cannot carry an old confirmation unless the caller explicitly
     // confirms the new values in the same save (the UI clears it on every edit).
     // confirmed 只认本次提交的 true；UI 在编辑时会清掉确认，避免「改了词还显示已确认」。
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,lines};
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,
+    style, showRomaji:input.showRomaji===true, showTranslation:input.showTranslation===true, showChorus:input.showChorus===true, lines};
 }
 
 /**

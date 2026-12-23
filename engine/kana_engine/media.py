@@ -183,7 +183,7 @@ def normalized_audio(source, target, timeline, audio_index):
     run([executable("ffmpeg"), "-v", "error", "-nostdin", "-n", "-copyts", "-i", str(source), "-map", f"0:{audio_index}", "-af", filters, "-ac", "2", "-c:a", "pcm_s16le", str(target)])
 
 
-def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, replace=False):
+def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, fill_words=None, overlays=None, replace=False):
     """把已校验工程烧录成 MP4，并原子发布同名 `.ass` 与 `.layout.json`。
 
     输入：
@@ -205,7 +205,7 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
     if destination.suffix.lower() != ".mp4": raise EngineError("INPUT_INVALID", "Output must have .mp4 extension")
     if not replace and any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
     project = json.loads(project_path.read_text(encoding="utf-8"))
-    layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts)
+    layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts, fill_words=fill_words, overlays=overlays)
     assets = {a["id"]: a for a in project["assets"]}
     media = project["media"]
     video_asset = assets[media["videoAssetId"]]

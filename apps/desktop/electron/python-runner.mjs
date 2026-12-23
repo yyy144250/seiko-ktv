@@ -106,7 +106,7 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       else if (code !== 0) {
         let diagnostic;
         // 导出脚本会在 stderr 最后一行给出可展示的 userError；其它脚本不走这条路径。
-        if(script==='export_review.py') {
+        if(script==='export_review.py' || script==='import_instrumental.py') {
           try { diagnostic=JSON.parse(stderr.trim().split('\n').at(-1)).userError; } catch {}
         }
         // 离线模式下模型缺失会打出 Hugging Face 的 local_files_only 等关键字，映射成安装提示。

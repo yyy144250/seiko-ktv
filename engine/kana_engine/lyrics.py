@@ -24,7 +24,9 @@ from .errors import EngineError
 
 
 PROVIDER_VERSION = "utaten-html-1"
+JLYRIC_PROVIDER_VERSION = "jlyric-html-1"
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+JLYRIC_DETAIL = re.compile(r"^/artist/a[0-9a-f]+/l[0-9a-f]+\.html$")
 
 
 def validate_utaten_url(url):
@@ -42,6 +44,31 @@ def validate_utaten_url(url):
                                       or parsed.path in ("/lyric/search", "/search"))):
         raise EngineError("SOURCE_URL_INVALID", "Expected an HTTPS UtaTen lyric or search URL")
     return url
+
+
+def validate_jlyric_url(url):
+    """确认 URL 是允许的 J-Lyric HTTPS 歌词页或搜索页。"""
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc != "j-lyric.net" or parsed.fragment
+            or not (JLYRIC_DETAIL.fullmatch(parsed.path) or parsed.path == "/search.php")):
+        raise EngineError("SOURCE_URL_INVALID", "Expected an HTTPS J-Lyric lyric or search URL")
+    return url
+
+
+def validate_source_url(url):
+    """按主机把 URL 交给 UtaTen 或 J-Lyric 校验。"""
+    host = urlsplit(url).netloc
+    if host == "j-lyric.net":
+        return validate_jlyric_url(url)
+    return validate_utaten_url(url)
+
+
+def jlyric_search_url(title, artist=None):
+    """构造 J-Lyric 搜索 URL。ct/ca=2 为中间一致，便于歌名不完全相等时仍能命中。"""
+    if not title.strip():
+        raise EngineError("INPUT_INVALID", "A title is needed for website search; use audio transcription otherwise")
+    params = {"kt": title.strip(), "ct": "2", "ka": (artist or "").strip(), "ca": "2"}
+    return "https://j-lyric.net/search.php?" + urlencode(params)
 
 
 def search_url(title, artist=None):
@@ -74,7 +101,7 @@ def fetch_page(url):
     时抛对应的 `EngineError`。连接超时 5 秒，读取超时 20 秒。
     """
     import requests
-    validate_utaten_url(url)
+    validate_source_url(url)
     current = url
     try:
         for _ in range(4):
@@ -89,8 +116,10 @@ def fetch_page(url):
                     if (parsed.scheme == "https" and parsed.netloc == "utaten.com"
                             and parsed.path.startswith("/search/=/") and not parsed.fragment):
                         current = target
+                    elif parsed.scheme == "https" and parsed.netloc == "j-lyric.net" and parsed.path == "/search.php" and not parsed.fragment:
+                        current = target
                     else:
-                        current = validate_utaten_url(target)
+                        current = validate_source_url(target)
                     continue
                 response.raise_for_status()
                 if "text/html" not in response.headers.get("Content-Type", ""):
@@ -247,5 +276,87 @@ def parse_detail(html, url):
     return {"source": "utaten", "providerVersion": PROVIDER_VERSION, "url": url,
             "title": metadata["name"],
             "artist": metadata.get("recordedAs", {}).get("byArtist", {}).get("name"),
+            "htmlSha256": hashlib.sha256(html.encode()).hexdigest(),
+            "confirmed": False, "lines": lines}
+
+
+def parse_jlyric_search(html):
+    """解析 J-Lyric 搜索结果。明确的「見つかりませんでした。」返回空列表。"""
+    soup = _soup(html)
+    missing = soup.select_one("div.bdyc")
+    if missing and "見つかりませんでした。" in missing.get_text():
+        return []
+    found = {}
+    for block in soup.select("div.bdy"):
+        link = block.select_one('p.mid a[href*="/artist/"]')
+        if link is None:
+            continue
+        href = link.get("href", "")
+        if not JLYRIC_DETAIL.fullmatch(href):
+            continue
+        url = validate_jlyric_url(urljoin("https://j-lyric.net", href))
+        artist = block.select_one('p.sml a[href^="/artist/"]')
+        title = link.get_text(" ", strip=True)
+        if title:
+            found[url] = {"title": title, "artist": artist.get_text(" ", strip=True) if artist else None,
+                          "url": url, "confirmed": False}
+    if not found:
+        raise EngineError("SOURCE_LAYOUT_CHANGED", "No recognized J-Lyric rows or explicit no-result marker")
+    return list(found.values())
+
+
+def parse_jlyric_detail(html, url):
+    """读取 J-Lyric `#Lyric` 正文。该站通常没有逐字注音，readings 为空。"""
+    from bs4 import NavigableString, Comment
+    validate_jlyric_url(url)
+    soup = _soup(html)
+    container = soup.select_one("p#Lyric")
+    if container is None:
+        raise EngineError("SOURCE_LAYOUT_CHANGED", "Expected exactly one J-Lyric lyric container")
+    heading = soup.select_one("div.cap h2")
+    heading_text = heading.get_text(" ", strip=True) if heading else ""
+    title = heading_text[1:heading_text.index("」")] if heading_text.startswith("「") and "」" in heading_text else heading_text or None
+    artist_link = soup.select_one('div.lbdy p.sml a[href^="/artist/"]')
+    artist = artist_link.get_text(" ", strip=True) if artist_link else None
+    if not title:
+        page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
+        title = page_title.split("／")[0] if page_title else None
+    if not title:
+        raise EngineError("SOURCE_LAYOUT_CHANGED", "Song metadata missing")
+
+    lines, text, paragraph_break = [], "", False
+
+    def flush():
+        nonlocal text, paragraph_break
+        surface = unicodedata.normalize("NFC", text).strip()
+        if surface:
+            lines.append({"id": f"lyric-{len(lines)}", "surface": surface,
+                          "paragraphBreakBefore": paragraph_break, "readings": []})
+            paragraph_break = False
+        else:
+            paragraph_break = bool(lines)
+        text = ""
+
+    def walk(node):
+        nonlocal text
+        if isinstance(node, Comment):
+            return
+        if isinstance(node, NavigableString):
+            text += unicodedata.normalize("NFC", re.sub(r"[\t\r\n]+", "", str(node)))
+            return
+        if node.name == "br":
+            flush()
+        elif node.name in ("script", "style"):
+            return
+        else:
+            for child in node.children:
+                walk(child)
+
+    walk(container)
+    flush()
+    if not lines:
+        raise EngineError("SOURCE_LAYOUT_CHANGED", "No lyric lines found")
+    return {"source": "jlyric", "providerVersion": JLYRIC_PROVIDER_VERSION, "url": url,
+            "title": title, "artist": artist,
             "htmlSha256": hashlib.sha256(html.encode()).hexdigest(),
             "confirmed": False, "lines": lines}

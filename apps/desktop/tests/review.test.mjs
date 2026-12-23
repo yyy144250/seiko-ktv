@@ -53,6 +53,8 @@ test('pair layout and countdown save without changing lyric times',()=>{
 test('karaoke fill is on by default and can be turned off without changing lyric times',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.equal(state.review.karaoke,true);
+  assert.equal(state.review.style.fontSizePx,56);
+  assert.equal(state.review.showRomaji,false);
   const saved=validateReview(state,{...state.review,karaoke:false});
   assert.equal(saved.karaoke,false);
   assert.deepEqual(saved.lines,state.review.lines);

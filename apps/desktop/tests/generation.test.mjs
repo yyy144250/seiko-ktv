@@ -65,6 +65,12 @@ test('changed media blocks computation and abort never publishes successful comp
 // 生成选项只接受目录内的模型和音频模式，未知模型必须拒绝。
 test('generation options reject unsupported models and audio modes', () => {
   assert.throws(()=>generationOptions({align:true,audio:'upload',model:'untrusted'}));
+  assert.equal(generationOptions({align:true,audio:'imported',model:'whisper-large-v3-turbo'}).audio,'imported');
+});
+test('imported instrumental requires a matching local file', async () => {
+  const input = await fixture();
+  input.options.audio = 'imported';
+  await assert.rejects(() => generateArtifacts({...input, runPython: readings}), /导入自备伴奏/);
 });
 // 导入字幕自带时间时跳过对齐，但仍保留重复出现的每一句。
 test('imported cue times bypass alignment without dropping repeated occurrences',async()=>{

@@ -14,6 +14,9 @@
 
 import { defineConfig } from 'vite';
 import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 // 构建时同步读版本号；这是配置文件，不是运行中的窗口进程。
 const version=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8')).version;
-export default defineConfig({base: './', define:{__APP_VERSION__:JSON.stringify(version)}, build: {outDir: 'ui'}});
+// 预览字幕要加载仓库里成片使用的同一份 Noto 字体，路径在 apps/desktop 之外。
+const repo=fileURLToPath(new URL('../..', import.meta.url));
+export default defineConfig({base: './', define:{__APP_VERSION__:JSON.stringify(version)}, server:{fs:{allow:[repo]}}, build: {outDir: 'ui'}});

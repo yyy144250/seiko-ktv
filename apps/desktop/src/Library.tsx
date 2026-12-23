@@ -9,6 +9,7 @@
  */
 import {useEffect,useState} from 'react';
 import {unwrap,type SongCard,type SongFolder,type LibraryAction} from './types';
+import {DEFAULT_ASR_MODEL} from '../shared/models.mjs';
 import {Brand} from './Brand';
 import './library.css';
 
@@ -22,7 +23,7 @@ export function Library({enter}:{enter:()=>void}){
   const [query,setQuery]=useState(''),[name,setName]=useState(''),[folder,setFolder]=useState<string|null>(null);
   const [form,setForm]=useState<{action:FormAction;id?:string;folder?:string|null}|null>(null);
   const [moveTo,setMoveTo]=useState<string|null>(null);
-  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[batchNote,setBatchNote]=useState('');
   /**
    * 执行项目库操作并刷新列表。`open`/`new` 成功后进入工作室；`reveal` 只打开文件夹。
    * 重命名文件夹后同步当前浏览路径；删除当前文件夹则回到全部项目。
@@ -46,6 +47,17 @@ export function Library({enter}:{enter:()=>void}){
   }
   // 挂载时加载项目库。空依赖表示只跑一次，类似 Go 里启动时读一次目录。
   useEffect(()=>{void run();},[]);
+  async function batch(){
+    if(!api||busy)return;
+    setBusy(true);setError('');setBatchNote('正在按当前默认选项批量生成…');
+    try{
+      const result=await unwrap(api.batchGenerate({options:{align:true,audio:'separate',model:DEFAULT_ASR_MODEL}}));
+      setBatchNote(`批量生成结束：完成 ${result.generated} 首。${result.summary.filter(item=>item.status==='failed').map(item=>item.name+'：'+item.reason).join('；')}`);
+      const data=await unwrap(api.library());
+      setRoot(data.root);setItems(data.items);setFolders(data.folders||[]);
+    }catch(e){setError((e as Error).message);setBatchNote('');}
+    finally{setBusy(false);}
+  }
   /** 打开名称或移动对话框，并预填当前项目/文件夹名。复制时追加「· 副本」。 */
   function edit(action:FormAction,item?:SongCard,folderName?:string|null){
     setError('');
@@ -76,10 +88,12 @@ export function Library({enter}:{enter:()=>void}){
         <input type="search" aria-label="搜索项目" placeholder="搜索项目、视频或文件夹" value={query} onChange={e=>setQuery(e.target.value)}/>
         {!folder&&<button disabled={busy||!root} onClick={()=>edit('newFolder')}>新建文件夹</button>}
         <button className="primary" disabled={busy||!root} onClick={()=>edit('new')}>＋ 新建项目</button>
+        <button disabled={busy||!root||!api} onClick={()=>void batch()}>批量生成未完成项目</button>
       </div>
       {folder&&<p className="folder-path">文件夹 · {folder} · 可把同一歌手的歌放在这里</p>}
       {!form&&error&&<p className="warning" role="alert">{error}</p>}
       {busy&&<p role="status">正在处理项目…</p>}
+      {batchNote&&<p className="help">{batchNote}</p>}
       {!busy&&!shown.length&&!shownFolders.length&&<div className="no-songs"><div className="empty-star" aria-hidden="true">♪</div><h2>{items.length||folders.length?'没有匹配的项目':'开始制作第一首歌'}</h2><p>{items.length||folders.length?'试试其他关键词':'可以先建文件夹，再把同一歌手的歌放进去。'}</p></div>}
       {!!shownFolders.length&&<div className="folder-grid">{shownFolders.map(item=><article key={item.name} className="folder-card">
         <button className="open-folder" disabled={busy} onClick={()=>setFolder(item.name)}>

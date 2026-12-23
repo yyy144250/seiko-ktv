@@ -173,7 +173,8 @@
         "maxLines": {"type": "integer", "minimum": 1, "maximum": 2},
         "alignment": {"const": "bottom-center"},
         "layout": {"enum": ["single", "pair"], "description": "single centers one lyric. pair shows the earlier line on the left and the next line lower on the right."},
-        "countdown": {"type": "boolean", "description": "Draw extinguishing dots before a line when singing resumes after a pause."}
+        "countdown": {"type": "boolean", "description": "Draw extinguishing dots before a line when singing resumes after a pause."},
+        "position": {"enum": ["top", "middle", "bottom"], "description": "Vertical placement of the subtitle block."}
       }
     },
     "exportPreferences": {

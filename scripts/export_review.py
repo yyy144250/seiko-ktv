@@ -28,8 +28,56 @@ from kana_engine.errors import EngineError
 from kana_engine.project import digest, validate
 from kana_engine.media import inspect_video, export_video, probe
 from kana_engine.layout import build_layout
+from kana_engine.romaji import line_romaji
 from kana_engine.runtime import resource_root
 from kana_engine.timing import display_ranges
+
+
+def review_style(review, timeline):
+    """把校对样式收成工程 style 字段。字号按 1080p 基准随视频高度缩放。"""
+    scale = timeline['displayHeight'] / 1080
+    style = review.get('style') or {}
+    font = float(style.get('fontSizePx') or 56)
+    ruby = float(style.get('rubySizePx') or 26)
+    margin = float(style.get('safeMarginYPx') or 72)
+    position = style.get('position') if style.get('position') in ('top', 'middle', 'bottom') else 'bottom'
+    def color(key, fallback):
+        value = style.get(key) or fallback
+        return value if isinstance(value, str) and len(value) == 9 and value.startswith('#') else fallback
+    return dict(mode=review['mode'], layout=review.get('layout', 'single'), countdown=bool(review.get('countdown', False)),
+                canvasWidth=timeline['displayWidth'], canvasHeight=timeline['displayHeight'], fontAssetId='font',
+                fontSizePx=font * scale, rubySizePx=ruby * scale, rubyGapPx=8 * scale, lineGapPx=18 * scale,
+                outlinePx=3 * scale, safeMarginXPx=96 * scale, safeMarginYPx=margin * scale, position=position,
+                textColor=color('textColor', '#FFFFFFFF'), rubyColor=color('rubyColor', '#FFFFFFFF'),
+                outlineColor=color('outlineColor', '#000000FF'))
+
+
+def review_overlays(review):
+    """按校对开关收集罗马字、译文、合唱，供 layout 画在主字幕旁。"""
+    overlays = {}
+    for line in review['lines']:
+        item = {}
+        if review.get('showRomaji'):
+            text = line_romaji(line)
+            if text:
+                item['romaji'] = text
+        if review.get('showTranslation') and (line.get('translation') or '').strip():
+            item['translation'] = line['translation'].strip()
+        if review.get('showChorus') and (line.get('chorus') or '').strip():
+            item['chorus'] = line['chorus'].strip()
+        if item:
+            overlays[line['id']] = item
+    return overlays
+
+
+def review_fill_words(review):
+    """收集仍与正文对应的逐词时间。缺词或正文已改则该行不传，导出退回均分。"""
+    words = {}
+    for line in review['lines']:
+        items = line.get('words')
+        if items:
+            words[line['id']] = items
+    return words
 
 
 def build_project(snapshot, directory):
@@ -58,13 +106,10 @@ def build_project(snapshot, directory):
         if abs(duration-timeline['durationUs'])>50000:raise EngineError('ASSET_CHANGED','伴奏与视频时长不一致')
         asset('instrumental','instrumental',audio,duration,'generated')
         project['exportPreferences']['audioAssetId']='instrumental'
-    scale=timeline['displayHeight']/1080
     layout=review.get('layout','single')
     if layout not in ('single','pair'):
         raise EngineError('INPUT_INVALID','字幕排列无效')
-    project['style'].update(mode=review['mode'],layout=layout,countdown=bool(review.get('countdown',False)),
-        canvasWidth=timeline['displayWidth'],canvasHeight=timeline['displayHeight'],fontAssetId='font',
-        fontSizePx=56*scale,rubySizePx=26*scale,rubyGapPx=8*scale,lineGapPx=18*scale,outlinePx=3*scale,safeMarginXPx=96*scale,safeMarginYPx=72*scale)
+    project['style'].update(review_style(review, timeline))
     original={line['id']:line for line in snapshot['generation']['lines']}
     # Older frozen export snapshots predate lead-in and retain their zero shift.
     # New or migrated reviews always freeze an explicit leadInMs value.
@@ -100,17 +145,23 @@ def main():
     parser.add_argument('destination',type=Path)
     parser.add_argument('--check-only',action='store_true')
     parser.add_argument('--replace',action='store_true')
+    parser.add_argument('--layout-out',type=Path)
     args=parser.parse_args()
     snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
     project = build_project(snapshot, args.snapshot.parent)
     review = snapshot['review']
     starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') is not False else None
+    fill_words = review_fill_words(review) if starts is not None else None
+    overlays = review_overlays(review)
     project_path=args.snapshot.parent/'project.json'
     project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2), encoding="utf-8")
-    build_layout(project_path, vocal_starts=starts)  # Fail layout before starting the video encoder.
+    layout, ass, _ = build_layout(project_path, vocal_starts=starts, fill_words=fill_words, overlays=overlays)  # Fail layout before starting the video encoder.
+    if args.layout_out:
+        args.layout_out.write_text(json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8")
+        args.layout_out.with_suffix('.ass').write_text(ass, encoding="utf-8")
     if not args.check_only:
-        result=export_video(project_path,args.destination,vocal_starts=starts,replace=args.replace)
-    else: result={'layoutValid':True,'lines':len(project['lines'])}
+        result=export_video(project_path,args.destination,vocal_starts=starts,fill_words=fill_words,overlays=overlays,replace=args.replace)
+    else: result={'layoutValid':True,'lines':len(project['lines']),'layout':layout}
     print(json.dumps(result))
 
 

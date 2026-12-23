@@ -22,13 +22,13 @@
  */
 
 import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
-import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { readFile, writeFile, mkdir, rename, stat, copyFile } from 'node:fs/promises';
+import { mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runPython as executePython } from './python-runner.mjs';
-import { generateArtifacts, generationOptions, publicGeneration } from './generation.mjs';
+import { generateArtifacts, generationOptions, publicGeneration, hashFile, sameGenerationInput } from './generation.mjs';
 import { cleanText, lyricLines, validateProfile, publicProfile, textDigest } from './domain.mjs';
 import { requestModel } from './model-client.mjs';
 import { openReview, validateReview, requireExportable, requireCurrentGeneration } from './review.mjs';
@@ -41,6 +41,7 @@ import {attachVideos,songTitle} from './projects.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
+import {reviewToSrt} from '../shared/sidecar.mjs';
 
 // 自定义协议必须在 app ready 之前登记为特权 scheme，否则页面无法用 fetch / <video> 加载它。
 // standard+secure：按普通 URL 解析；stream：支持媒体流；supportFetchAPI / corsEnabled：校对页才能请求。
@@ -65,7 +66,10 @@ let config;
 const uiUrl = pathToFileURL(path.join(here, '../ui/index.html')).href;
 let window, state = {version: 1, revision: 0, title: '', text: '', source: 'paste', video: null, profiles: [], candidates: []};
 // active：当前长任务（检测、生成、听写等），同时只允许一个。saving：串行化所有 persist。
+// layout 只计算校对预览坐标，可以被新的排版或真正的处理任务替换，不挡住打开/保存校对。
 let active = null, saving = Promise.resolve();
+// 串行化「检查 active / 停掉旧排版 / 登记新任务」，避免两个请求同时看到空闲。
+let taskGate = Promise.resolve();
 
 /**
  * 把内存 state 收成可以发给渲染进程的视图。
@@ -73,9 +77,27 @@ let active = null, saving = Promise.resolve();
  * 配置走 publicProfile（不含密钥）；generation 去掉本地 directory；
  * 导出记录只保留文件名，不把用户选择的绝对路径回给页面。
  */
-const publicState = () => ({...state, songs:undefined,  reviewHistory:undefined, video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata} : null,
+const publicState = () => ({...state, songs:undefined,  reviewHistory:undefined,
+  video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata, missing: !existsSync(state.video.path)} : null,
+  importedInstrumental: state.importedInstrumental ? {name: state.importedInstrumental.name, durationUs: state.importedInstrumental.durationUs, sha256: state.importedInstrumental.sha256} : null,
   profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation),
   exportRecord: state.exportRecord ? {generationId:state.exportRecord.generationId,revision:state.exportRecord.revision,name:path.basename(state.exportRecord.path)} : null});
+
+async function freezeSnapshot() {
+  const review=structuredClone(requireExportable(state,{generationId:state.review.generationId,revision:state.review.revision,allowUnreviewed:true}));
+  const generation=structuredClone(state.generation), video=structuredClone(state.video);
+  const directory=path.join(storage,'exports',randomUUID());await mkdir(directory,{recursive:true});
+  const snapshot={video,review,generation:{id:generation.id,lines:generation.lines},title:state.title};
+  if(review.audio==='instrumental') {
+    snapshot.instrumental=path.join(storage,'generations',generation.id,'stems/instrumental.wav');
+    const report=JSON.parse(await readFile(path.join(storage,'generations',generation.id,'stems/report.json'),'utf8'));
+    snapshot.instrumentalSha256=report.artifacts.find(a=>a.file==='instrumental.wav')?.sha256;
+    if(!snapshot.instrumentalSha256)throw new Error('伴奏校验记录缺失，请重新生成');
+  }
+  const snapshotPath=path.join(directory,'snapshot.json');
+  await writeFile(snapshotPath,JSON.stringify(snapshot,null,2),{mode:0o600});
+  return {review,generation,video,directory,snapshotPath};
+}
 
 /**
  * 把当前项目写盘。配置里的 profiles 若已换成新数组，先原子写入 library.json。
@@ -134,18 +156,77 @@ async function runPython(script, args, signal = active.controller.signal, option
   return executePython(root, script, args, signal, options);
 }
 
+/** 把当前任务名称写进拒绝文案，避免只剩「请等待当前任务完成」。 */
+function busyMessage(fallback='请等待当前任务完成') {
+  return active?.label ? `正在${active.label}，请稍候` : fallback;
+}
+
+/** 预览排版不算挡住校对的任务；生成、导出、检测等才会挡住。 */
+function blockingTask() {
+  return active && active.kind !== 'layout' ? active : null;
+}
+
+/** 串行执行启动检查，保证同一时刻只有一个调用在改 active。 */
+async function withTaskGate(fn) {
+  const previous = taskGate;
+  let release;
+  taskGate = new Promise(resolve => { release = resolve; });
+  await previous;
+  try { return await fn(); }
+  finally { release(); }
+}
+
+/**
+ * 若当前只是预览排版，先 abort 并等它收尾。
+ * 排版用的是冻结快照，停掉后不会改校对稿。
+ */
+async function stopLayoutIfNeeded() {
+  if (active?.kind !== 'layout') return;
+  const job = active;
+  job.controller.abort();
+  await job.finished;
+}
+
+/**
+ * 给选文件、导入字幕这类不走 task() 的入口用。
+ * 排版可以让路；其它长任务仍拒绝。
+ */
+async function ensureIdle(fallback='请先完成或取消正在运行的任务') {
+  await withTaskGate(async () => {
+    await stopLayoutIfNeeded();
+    if (active) throw new Error(busyMessage(fallback));
+  });
+}
+
 /**
  * 保证全局只有一个长任务。
- * 输入：fn(signal)。输出：fn 的返回值。
- * 已有任务时直接拒绝。结束时清空 active、清掉进度文案，并 resolve finished，
- * 供退出流程等待 Python 进程组被收掉。
+ * 输入：fn(signal)，以及可选的 kind/label。kind==='layout' 表示预览排版。
+ * 输出：fn 的返回值。
+ * 已有排版时先停掉再启动；已有其它任务时拒绝，并说出正在做什么。
+ * 结束时仅在 active 仍是自己时清空，避免被替换的旧任务把新任务清掉。
+ * finished 供退出流程等待 Python 进程组被收掉。
  */
-async function task(fn) {
-  if (active) throw new Error('请等待当前任务完成或取消');
-  let finish;
-  active = {controller: new AbortController(), finished: new Promise(resolve => { finish = resolve; })};
-  try { return await fn(active.controller.signal); }
-  finally { active = null; progress(''); finish(); }
+async function task(fn, meta = {}) {
+  const job = await withTaskGate(async () => {
+    await stopLayoutIfNeeded();
+    if (active) throw new Error(busyMessage('请等待当前任务完成或取消'));
+    let finish;
+    const next = {
+      controller: new AbortController(),
+      finished: new Promise(resolve => { finish = resolve; }),
+      finish,
+      kind: meta.kind || 'job',
+      label: meta.label || '处理当前任务',
+    };
+    active = next;
+    return next;
+  });
+  try { return await fn(job.controller.signal); }
+  finally {
+    if (active === job) active = null;
+    progress('');
+    job.finish();
+  }
 }
 
 /**
@@ -320,7 +401,7 @@ handle('library:action',input=>task(async()=>{
     for(const phase of state.generation.phases)if(['running','pending'].includes(phase.status))phase.status='interrupted';
     await persist();
   }
-}));
+}), {label:'处理项目'});
 
 /**
  * 为项目生成封面 JPEG。失败只忽略：没有系统预览不应阻止导入视频。
@@ -339,18 +420,18 @@ handle('cache:clear',()=>task(async()=>{
   const info=await temporaryCache(storage);
   const answer=await dialog.showMessageBox(window,{type:'question',buttons:['保留','清理临时缓存'],defaultId:0,cancelId:0,message:`清理 ${(info.bytes/1024**2).toFixed(1)} MB 临时缓存？`,detail:'保留歌词、校对、生成音轨、导出视频与模型。清理已完成听写的中间音频、网站页面和局部对齐临时文件。'});
   return answer.response===1?temporaryCache(storage,true):{...info,cleared:false};
-}));
+}), {label:'清理临时缓存'});
 
 // —— IPC：models:list / models:install ——
 // 列表与安装都走本地 Python。安装允许联网（allowNetwork），并只接受已知 ASR 或分离模型 id。
-handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value))));
+handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value)), {label:'读取模型列表'}));
 handle('models:install', input=>task(async signal=>{
   if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL)throw new Error('未知模型');
   const modelId=input.id===SEPARATOR_MODEL?input.id:canonicalAsrModel(input.id);
   progress('正在下载并检查本地模型，首次下载可能需要几分钟…');
   const value=await executePython(root,'manage_models.py',['install','--model',modelId],signal,{allowNetwork:true});
   return JSON.parse(value.trim().split('\n').at(-1));
-}));
+}), {label:'安装模型'});
 
 // —— IPC：draft:save ——
 // revision 必须等于当前 state.revision，这是乐观锁：防止过期页面覆盖新草稿。
@@ -374,9 +455,10 @@ handle('lyrics:import', async () => {
 });
 
 // —— IPC：subtitles:import ——
-// 必须已检测视频且当前无长任务。解析成功后写入 importedSubtitles，并把正文换成字幕文本。
+// 必须已检测视频。预览排版会先让路；其它长任务仍拒绝。解析成功后写入 importedSubtitles，并把正文换成字幕文本。
 handle('subtitles:import', async () => {
-  if(active || !state.video?.metadata)throw new Error('请先检测视频并等待当前任务完成');
+  if(!state.video?.metadata)throw new Error('请先检测视频');
+  await ensureIdle('请先检测视频并等待当前任务完成');
   const selected=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'时间轴字幕',extensions:['srt','lrc','ass']}]});
   if(selected.canceled)return null;
   if((await stat(selected.filePaths[0])).size>400000)throw new Error('字幕文件过大');
@@ -388,7 +470,7 @@ handle('subtitles:import', async () => {
 let pendingVideos=null;
 // —— IPC：video:pick / video:choose / video:inspect ——
 handle('video:pick', async () => {
-  if (active) throw new Error('请先完成或取消正在运行的任务');
+  await ensureIdle();
   const empty=!state.video&&!state.title&&!state.text;
   const result = await dialog.showOpenDialog(window, {
     properties: empty ? ['openFile','multiSelections'] : ['openFile'],
@@ -427,8 +509,50 @@ handle('video:choose', async () => {
       await thumbnail(storage,state.video);
       return publicState();
     });
-  });
+  }, {label:'检测素材'});
 });
+
+handle('video:relocate', () => task(async signal => {
+  if (!state.video) throw new Error('请先导入 MV');
+  const selected=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'视频',extensions:['mp4','mov','m4v']}]});
+  if(selected.canceled||!selected.filePaths[0])return publicState();
+  const file=selected.filePaths[0];
+  progress('正在检查重新定位的视频…', 0);
+  const metadata=JSON.parse(await runPython('inspect_media.py',[file],signal,{onProgress:update=>{
+    progress(update.message||'正在检测素材', typeof update.ratio==='number'?update.ratio:null);
+  }}));
+  signal.throwIfAborted();
+  return transaction(async()=>{
+    const same=state.video.metadata?.sha256 && state.video.metadata.sha256===metadata.sha256;
+    state.video={id:same?state.video.id:randomUUID(), name:path.basename(file), path:file, metadata};
+    if(!same){state.generation=null;state.review=null;state.exportRecord=null;state.importedInstrumental=null;}
+    await thumbnail(storage,state.video);
+    return publicState();
+  });
+}), {label:'重新定位 MV'});
+
+handle('instrumental:import', () => task(async signal => {
+  if(!state.video?.metadata)throw new Error('请先检测视频');
+  const selected=await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'伴奏音频',extensions:['wav','mp3','flac','m4a','aac']}]});
+  if(selected.canceled||!selected.filePaths[0])return publicState();
+  const source=selected.filePaths[0];
+  if((await stat(source)).size>400*1024*1024)throw new Error('伴奏文件过大');
+  const directory=path.join(storage,'imported-instrumental');
+  await mkdir(directory,{recursive:true});
+  const probeDir=path.join(storage,'jobs',randomUUID());
+  await mkdir(probeDir,{recursive:true});
+  progress('正在检查导入伴奏的时长…');
+  const stems=path.join(probeDir,'stems');
+  await runPython('import_instrumental.py',[source,stems,'--duration-us',String(state.video.metadata.durationUs)],signal);
+  const report=JSON.parse(await readFile(path.join(stems,'report.json'),'utf8'));
+  const target=path.join(directory,'instrumental.wav');
+  await copyFile(path.join(stems,'instrumental.wav'),target);
+  const sha256=await hashFile(target);
+  return transaction(()=>{
+    state.importedInstrumental={name:path.basename(source),path:target,sha256,durationUs:state.video.metadata.durationUs,report};
+    return publicState();
+  });
+}), {label:'导入伴奏'});
 
 handle('video:inspect', () => task(async signal => {
   if (!state.video) throw new Error('请先导入 MV');
@@ -443,7 +567,7 @@ handle('video:inspect', () => task(async signal => {
     state.video = {...video, id: video.metadata?.sha256 && video.metadata.sha256 !== metadata.sha256 ? randomUUID() : video.id, metadata};
     return publicState().video;
   });
-}));
+}), {label:'检测素材'});
 
 // —— IPC：generation:start / generation:reveal ——
 // 开始前核对 videoId、revision、正文，防止用过期草稿生成。
@@ -454,6 +578,7 @@ handle('generation:start', input => task(async signal => {
   const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
   if(state.review)await transaction(()=>{state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};});
   const result = await generateArtifacts({root, storage, video: structuredClone(state.video), text: state.text, options, signal, runPython, importedCues,
+    importedInstrumental: state.importedInstrumental,
     publish: async result => {
       await transaction(() => { state.generation = result; });
       if (!window.isDestroyed()) window.webContents.send('generation:progress', publicGeneration(result));
@@ -463,7 +588,7 @@ handle('generation:start', input => task(async signal => {
     },
   });
   return publicGeneration(result);
-}));
+}), {label:'生成字幕与伴奏'});
 handle('generation:reveal', async input => {
   if (!state.generation || input.id !== state.generation.id) throw new Error('生成记录不存在');
   const directory = path.join(storage, 'generations', state.generation.id);
@@ -476,13 +601,15 @@ async function accessResult(directory) { await stat(path.join(directory, 'result
 
 // —— IPC：review:open / save / refine / media / export / reveal-export ——
 handle('review:open', input => transaction(() => {
-  if(active)throw new Error('请等待当前任务完成');
+  // 预览排版用冻结快照，打开校对不必等它结束。
+  if(blockingTask())throw new Error(busyMessage());
   if(state.review) state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
   state.review=openReview(state,input.generationId);
   return state.review;
 }));
 handle('review:save', input => transaction(() => {
-  if(active)throw new Error('请等待当前任务完成');
+  // 保存校对只写 JSON。排版进行中也可以保存，随后再按新稿重算预览。
+  if(blockingTask())throw new Error(busyMessage());
   state.review=validateReview(state,input);
   state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
   return state.review;
@@ -511,7 +638,17 @@ handle('review:refine', input=>task(async signal=>{
   progress('正在复用已有音轨，只校准选中句子的时间…');
   await runPython('refine_line.py',[request],signal);signal.throwIfAborted();
   return JSON.parse(await readFile(path.join(directory,'proposal.json'),'utf8'));
-}));
+}), {label:'重新校准本句'});
+handle('review:layout', input => task(async signal => {
+  if(!state.review || input.generationId!==state.review.generationId) throw new Error('请先打开校对');
+  try { requireExportable(state,{generationId:state.review.generationId,revision:state.review.revision,allowUnreviewed:true}); }
+  catch { return null; }
+  const frozen=await freezeSnapshot();
+  const layoutPath=path.join(frozen.directory,'preview.layout.json');
+  progress('正在按成片规则计算预览排版…');
+  await runPython('export_review.py',[frozen.snapshotPath, path.join(frozen.directory,'preview.mp4'), '--check-only', '--layout-out', layoutPath], signal);
+  return JSON.parse(await readFile(layoutPath,'utf8'));
+}, {kind:'layout', label:'计算预览排版'}));
 handle('review:media', async input => {
   const generation=requireCurrentGeneration(state,input.generationId);
   mediaTokens.clear();
@@ -530,29 +667,47 @@ handle('review:media', async input => {
   return result;
 });
 handle('review:export', input => task(async signal => {
-  const review=structuredClone(requireExportable(state,input));
-  const generation=structuredClone(state.generation), video=structuredClone(state.video);
+  requireExportable(state,input);
   const suggested=(state.projectName||state.title||'seiko').replace(/[\\/:*?"<>|]/g,' ').trim()||'seiko';
   const selected=await dialog.showSaveDialog(window,{defaultPath:path.join(app.getPath('downloads'),`${suggested}-字幕.mp4`),filters:[{name:'字幕视频',extensions:['mp4']}]});
   if(selected.canceled||!selected.filePath)return null;
   const destination=selected.filePath.toLowerCase().endsWith('.mp4')?selected.filePath:selected.filePath+'.mp4';
   signal.throwIfAborted();
-  const directory=path.join(storage,'exports',randomUUID());await mkdir(directory,{recursive:true});
-  const snapshot={video,review,generation:{id:generation.id,lines:generation.lines},title:state.title};
-  if(review.audio==='instrumental') {
-    snapshot.instrumental=path.join(storage,'generations',generation.id,'stems/instrumental.wav');
-    const report=JSON.parse(await readFile(path.join(storage,'generations',generation.id,'stems/report.json'),'utf8'));
-    snapshot.instrumentalSha256=report.artifacts.find(a=>a.file==='instrumental.wav')?.sha256;
-    if(!snapshot.instrumentalSha256)throw new Error('伴奏校验记录缺失，请重新生成');
-  }
-  const snapshotPath=path.join(directory,'snapshot.json');await writeFile(snapshotPath,JSON.stringify(snapshot,null,2),{mode:0o600});
+  const frozen=await freezeSnapshot();
   progress('正在检查字幕布局，随后开始渲染成片…');
-  await runPython('export_review.py',[snapshotPath,destination,'--replace'],signal);
-  const record={generationId:generation.id,revision:review.revision,path:destination};
+  await runPython('export_review.py',[frozen.snapshotPath,destination,'--replace'],signal);
+  const record={generationId:frozen.generation.id,revision:frozen.review.revision,path:destination};
   await transaction(()=>{state.exportRecord=record;});
   shell.showItemInFolder(destination);
-  return {generationId:generation.id,revision:review.revision,name:path.basename(destination)};
-}));
+  return {generationId:frozen.generation.id,revision:frozen.review.revision,name:path.basename(destination)};
+}), {label:'导出视频'});
+handle('review:export-sidecar', input => task(async signal => {
+  requireExportable(state,{generationId:input.generationId,revision:input.revision,allowUnreviewed:true});
+  const kind=input.kind;
+  if(!['ass','srt','instrumental'].includes(kind))throw new Error('请选择要导出的字幕或伴奏');
+  const suggested=(state.projectName||state.title||'seiko').replace(/[\\/:*?"<>|]/g,' ').trim()||'seiko';
+  const filters={ass:[{name:'ASS 字幕',extensions:['ass']}],srt:[{name:'SRT 字幕',extensions:['srt']}],instrumental:[{name:'伴奏音频',extensions:['wav']}]}[kind];
+  const selected=await dialog.showSaveDialog(window,{defaultPath:path.join(app.getPath('downloads'),`${suggested}.${kind==='instrumental'?'wav':kind}`),filters});
+  if(selected.canceled||!selected.filePath)return null;
+  if(kind==='srt'){
+    await writeFile(selected.filePath, reviewToSrt(state.review), 'utf8');
+    shell.showItemInFolder(selected.filePath);
+    return {kind, name:path.basename(selected.filePath)};
+  }
+  if(kind==='instrumental'){
+    const file=path.join(storage,'generations',state.generation.id,'stems/instrumental.wav');
+    try{await stat(file);}catch{throw new Error('当前任务没有伴奏，请先生成或导入伴奏');}
+    await copyFile(file, selected.filePath);
+    shell.showItemInFolder(selected.filePath);
+    return {kind, name:path.basename(selected.filePath)};
+  }
+  const frozen=await freezeSnapshot();
+  const layoutPath=path.join(frozen.directory,'sidecar.layout.json');
+  await runPython('export_review.py',[frozen.snapshotPath, path.join(frozen.directory,'sidecar.mp4'), '--check-only', '--layout-out', layoutPath], signal);
+  await copyFile(layoutPath.replace(/\.json$/, '.ass'), selected.filePath);
+  shell.showItemInFolder(selected.filePath);
+  return {kind, name:path.basename(selected.filePath)};
+}), {label:'导出字幕或伴奏'});
 handle('review:reveal-export', () => {
   if(!state.exportRecord)throw new Error('尚未导出视频');
   shell.showItemInFolder(state.exportRecord.path);return true;
@@ -591,27 +746,65 @@ handle('profile:test',input=>task(async signal=>{
     }
     return {message:'实际接口请求成功；此测试不代表日语歌曲识别质量'};
   } finally {clearTimeout(timeout);}
-}));
+}), {label:'测试模型'});
 
 // —— IPC：lyrics:search / lyrics:fetch ——
 // 只允许 https://utaten.com/lyric/<id>/ 这种详情链接，防止把任意 URL 交给 Python 去抓。
 handle('lyrics:search',input=>task(async signal=>{
   const title=cleanText(input.title,300).trim();if(!title)throw new Error('请填写歌名');
+  const artist=cleanText(input.artist||'',300).trim();
+  const source=input.source==='jlyric'?'jlyric':'utaten';
   const directory=path.join(storage,'sources',randomUUID());
-  progress('正在查询 UtaTen 歌词来源…');
-  await executePython(root,'lyrics_source.py',['--title',title,'--output',directory],signal,{allowNetwork:true});
+  progress(source==='jlyric'?'正在查询 J-Lyric 歌词来源…':'正在查询 UtaTen 歌词来源…');
+  const args=['--title',title,'--source',source,'--output',directory];
+  if(artist)args.splice(2,0,'--artist',artist);
+  await executePython(root,'lyrics_source.py',args,signal,{allowNetwork:true});
   const result=JSON.parse(await readFile(path.join(directory,'result.json'),'utf8'));
-  return {status:result.status,candidates:result.candidates};
-}));
+  return {status:result.status,candidates:result.candidates,provider:source};
+}), {label:'搜索歌词'});
 handle('lyrics:fetch',input=>task(async signal=>{
   const url=new URL(input.url);
-  if(url.origin!=='https://utaten.com'||!/^\/lyric\/[A-Za-z0-9]+\/$/.test(url.pathname)||url.search||url.hash)throw new Error('请使用 UtaTen 歌词详情链接');
+  const utaten=url.origin==='https://utaten.com'&&/^\/lyric\/[A-Za-z0-9]+\/$/.test(url.pathname)&&!url.search&&!url.hash;
+  const jlyric=url.origin==='https://j-lyric.net'&&/^\/artist\/a[0-9a-f]+\/l[0-9a-f]+\.html$/.test(url.pathname)&&!url.search&&!url.hash;
+  if(!utaten&&!jlyric)throw new Error('请使用 UtaTen 或 J-Lyric 歌词详情链接');
   const directory=path.join(storage,'sources',randomUUID());progress('正在读取歌词候选…');
   await executePython(root,'lyrics_source.py',['--url',url.href,'--output',directory],signal,{allowNetwork:true});
   const result=JSON.parse(await readFile(path.join(directory,'result.json'),'utf8'));
   if(result.status!=='candidate')throw new Error('歌词来源暂时不可用，可以继续粘贴歌词或从音轨听写');
-  return candidate(result.candidate.lines.map(l=>l.surface).join('\n'),'website',cleanText(input.text),{url:url.href,evidence:'website-unverified'});
-}));
+  return candidate(result.candidate.lines.map(l=>l.surface).join('\n'),'website',cleanText(input.text),{url:url.href,evidence:'website-unverified',provider:result.provider|| (jlyric?'jlyric':'utaten')});
+}), {label:'读取歌词'});
+handle('library:batch-generate', input => task(async signal => {
+  await saving;
+  await checkLibrary(config.root);
+  const options=generationOptions(input?.options||{align:true,audio:'separate',model:'mlx-community/whisper-large-v3-turbo'});
+  const songs=await listSongs(config.root);
+  const previous={storage, state:structuredClone(state)};
+  const summary=[];
+  try{
+    for(const [index,item] of songs.entries()){
+      signal.throwIfAborted();
+      if(item.broken)continue;
+      progress(`正在批量生成 ${item.name}（${index+1} / ${songs.length}）`, index/Math.max(1,songs.length));
+      const folder=await projectFolder(config.root,item.id);
+      const song=await readSong(config.root,item.id);
+      if(!song.video?.metadata?.audioCodec || !song.text?.trim()){summary.push({id:item.id,name:item.name,status:'skipped',reason:'缺少已检测视频或歌词'});continue;}
+      if(sameGenerationInput(song.generation,song.video,song.text) && song.generation?.status!=='failed'){summary.push({id:item.id,name:item.name,status:'skipped',reason:'已有当前生成结果'});continue;}
+      if(!existsSync(song.video.path)){summary.push({id:item.id,name:item.name,status:'failed',reason:'视频文件不存在，请先重新定位'});continue;}
+      storage=folder;
+      state={...song,profiles:config.profiles};
+      const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
+      const result=await generateArtifacts({root, storage, video:structuredClone(state.video), text:state.text, options, signal, runPython: (script,args,sig,opts)=>executePython(root,script,args,sig||signal,opts), importedCues,
+        importedInstrumental:state.importedInstrumental,
+        publish: async result => { state.generation=result; await persist(); },
+      });
+      summary.push({id:item.id,name:item.name,status:result.status,reason:result.error||null});
+    }
+  } finally {
+    storage=previous.storage;
+    state=previous.state.projectId ? {...await readSong(config.root, previous.state.projectId), profiles:config.profiles} : previous.state;
+  }
+  return {summary, generated:summary.filter(item=>item.status==='needs-review'||item.status==='partial').length};
+}), {label:'批量生成'});
 
 // —— IPC：model:generate ——
 // 文本模型结果只进入 candidates，不覆盖用户草稿。120 秒超时会 abort 当前任务。
@@ -626,7 +819,7 @@ handle('model:generate', input => task(async signal => {
     if (signal.aborted) throw new Error('任务已取消或超时');
     return await candidate(result, 'model', text, {profile: publicProfile(profile), evidence: text.trim() ? 'provided-text' : 'title-only-unverified'});
   } finally { clearTimeout(timeout); }
-}));
+}), {label:'生成歌词候选'});
 
 // —— IPC：audio:transcribe ——
 // 先从视频抽出 wav。profileId==='local' 走本地 ASR；否则必须是 audio 配置且用户确认上传。
@@ -663,7 +856,7 @@ handle('audio:transcribe', input => task(async signal => {
     if (signal.aborted) throw new Error('任务已取消或超时');
     return await candidate(result, 'asr', baseText, {profile: publicProfile(profile), videoName: video.name, videoId: video.id});
   } finally { clearTimeout(timeout); }
-}));
+}), {label:'听写歌词'});
 
 // —— IPC：job:cancel / lyrics:export ——
 // cancel 只 abort 当前 AbortController；真正杀进程组在 python-runner。

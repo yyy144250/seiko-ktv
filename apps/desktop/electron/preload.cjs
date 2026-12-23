@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('kana', {
   // —— 歌词来源 ——
   searchLyrics: value => ipcRenderer.invoke('lyrics:search',value),
   fetchLyrics: value => ipcRenderer.invoke('lyrics:fetch',value),
+  batchGenerate: value => ipcRenderer.invoke('library:batch-generate', value),
 
   // —— 模型配置与缓存 ——
   testProfile: value => ipcRenderer.invoke('profile:test',value),
@@ -57,6 +58,8 @@ contextBridge.exposeInMainWorld('kana', {
   pickVideos: () => ipcRenderer.invoke('video:pick'),
   chooseVideo: () => ipcRenderer.invoke('video:choose'),
   inspectVideo: () => ipcRenderer.invoke('video:inspect'),
+  relocateVideo: () => ipcRenderer.invoke('video:relocate'),
+  importInstrumental: () => ipcRenderer.invoke('instrumental:import'),
 
   // —— 生成 ——
   startGeneration: value => ipcRenderer.invoke('generation:start', value),
@@ -69,6 +72,8 @@ contextBridge.exposeInMainWorld('kana', {
   // review:media 返回 seiko-media:// token URL，而不是 file:// 路径。
   reviewMedia: value => ipcRenderer.invoke('review:media', value),
   exportReview: value => ipcRenderer.invoke('review:export', value),
+  exportSidecar: value => ipcRenderer.invoke('review:export-sidecar', value),
+  reviewLayout: value => ipcRenderer.invoke('review:layout', value),
   revealExport: () => ipcRenderer.invoke('review:reveal-export'),
   // 订阅生成阶段进度。handler 只收到公开的 generation 视图。
   onGeneration: handler => {

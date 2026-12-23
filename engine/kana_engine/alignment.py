@@ -63,12 +63,21 @@ def map_aligned_lines(lines, segments, duration_us):
         if start_us < previous_end:
             issues.append("overlapping-time-range")
         words = segment.get("words", [])
-        if any(word["end"] <= word["start"] for word in words):
+        mapped_words = []
+        for word in words:
+            if not all(isinstance(word.get(key), (int, float)) and math.isfinite(word[key]) for key in ("start", "end")):
+                raise EngineError("ALIGNMENT_INCOMPLETE", "Non-finite aligner timestamp")
+            mapped_words.append({"text": word.get("word") or word.get("text") or "",
+                                 "startUs": round(word["start"] * 1e6), "endUs": round(word["end"] * 1e6)})
+        if any(word["endUs"] <= word["startUs"] for word in mapped_words):
             issues.append("zero-duration-token")
         if end_us - start_us > 20_000_000:
             issues.append("long-line-review")
-        result.append({"id": line.get("id", f"line-{index}"), "surface": line["surface"],
-                       "startUs": start_us, "endUs": end_us, "confirmed": False,
-                       "source": "alignment", "issues": issues})
+        item = {"id": line.get("id", f"line-{index}"), "surface": line["surface"],
+                "startUs": start_us, "endUs": end_us, "confirmed": False,
+                "source": "alignment", "issues": issues}
+        if mapped_words:
+            item["words"] = mapped_words
+        result.append(item)
         previous_end = max(previous_end, end_us)
     return result

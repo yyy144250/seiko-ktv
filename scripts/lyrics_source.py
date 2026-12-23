@@ -27,7 +27,8 @@ import json
 from pathlib import Path
 
 from kana_engine.errors import EngineError
-from kana_engine.lyrics import fetch_page, parse_detail, parse_search, search_url
+from kana_engine.lyrics import (fetch_page, jlyric_search_url, parse_detail, parse_jlyric_detail,
+                               parse_jlyric_search, parse_search, search_url, validate_source_url)
 
 
 def main():
@@ -36,23 +37,30 @@ def main():
     group.add_argument("--title")
     group.add_argument("--url")
     parser.add_argument("--artist")
+    parser.add_argument("--source", choices=("utaten", "jlyric"), default="utaten")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
-    url = args.url or search_url(args.title, args.artist)
+    if args.url:
+        url = validate_source_url(args.url)
+        source = "jlyric" if "j-lyric.net" in url else "utaten"
+    else:
+        source = args.source
+        url = jlyric_search_url(args.title, args.artist) if source == "jlyric" else search_url(args.title, args.artist)
     result = {"requestedUrl": url, "fetchedAt": datetime.now(timezone.utc).isoformat(),
-              "selectedAutomatically": False}
+              "selectedAutomatically": False, "provider": source}
     try:
         html, final_url = fetch_page(url)
-        (args.output/"source.html").write_text(html)
+        (args.output/"source.html").write_text(html, encoding="utf-8")
         if args.url:
-            result.update(status="candidate", candidate=parse_detail(html, final_url))
+            candidate = parse_jlyric_detail(html, final_url) if source == "jlyric" else parse_detail(html, final_url)
+            result.update(status="candidate", candidate=candidate)
         else:
-            candidates = parse_search(html)
+            candidates = parse_jlyric_search(html) if source == "jlyric" else parse_search(html)
             result.update(status="needs-selection" if candidates else "no-match", candidates=candidates)
     except EngineError as exc:
         result.update(status="source-unavailable", error={"code": exc.code, "message": str(exc)})
-    (args.output/"result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2)+"\n")
+    (args.output/"result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k not in ("candidate", "candidates")}, ensure_ascii=False))
 
 
