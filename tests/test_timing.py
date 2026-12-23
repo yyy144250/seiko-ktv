@@ -9,7 +9,7 @@ import pytest
 from kana_engine.timing import display_ranges
 
 
-CASES = json.loads((Path(__file__).parent/'fixtures/subtitle-timing.json').read_text())
+CASES = json.loads((Path(__file__).parent/'fixtures/subtitle-timing.json').read_text(encoding="utf-8"))
 
 
 # 共享夹具里的每一组样例：显示区间要和预览一致，且计算过程不能改写输入的声学时间。

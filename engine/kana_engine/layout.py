@@ -284,7 +284,7 @@ def build_layout(project_path, *, vocal_starts=None):
     单组过宽、超过 `maxLines`、超出安全区、成对窗口为空时抛 `EngineError`。
     """
     project_path = Path(project_path)
-    project = validate(json.loads(project_path.read_text()), for_export=True)
+    project = validate(json.loads(project_path.read_text(encoding="utf-8")), for_export=True)
     s = project["style"]
     font = resolve_asset(project_path, next(a for a in project["assets"] if a["id"] == s["fontAssetId"]))
     # First spike locks one known font. Additional font families need metadata support.

@@ -52,7 +52,7 @@ def main():
     if len(cues) != len(timing) or set(cues) != {line["id"] for line in lines}:
         raise EngineError("ALIGNMENT_INCOMPLETE", "Text and timing line IDs do not match")
     timeline, _ = inspect_video(args.video)
-    project = json.loads((resource_root()/"docs/contracts/examples/project.json").read_text())
+    project = json.loads((resource_root()/"docs/contracts/examples/project.json").read_text(encoding="utf-8"))
     now = datetime.now(timezone.utc).isoformat()
     project.update(id=f"audio-{uuid4().hex}", name=args.video.stem+"（音频草稿）", createdAt=now, updatedAt=now,
                    media=timeline, assets=[], lines=[], cues=[])

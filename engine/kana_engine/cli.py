@@ -57,7 +57,7 @@ def main():
             data, script, _ = build_layout(args.project)
             output = Path(args.output); output.mkdir(parents=True, exist_ok=False)
             (output/"layout.json").write_text(json.dumps(data, ensure_ascii=False, indent=2))
-            (output/"subtitles.ass").write_text(script)
+            (output/"subtitles.ass").write_text(script, encoding="utf-8")
             result = {"output": str(output)}
         else: result = export_video(args.project, args.output, encoder=args.encoder)
         print(json.dumps(result, ensure_ascii=False, indent=2))

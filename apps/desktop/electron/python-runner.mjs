@@ -51,7 +51,7 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
     // stdio ignore/pipe/pipe：不给子进程 stdin，stdout 收结果，stderr 收进度和诊断。
     const child = spawn(bundled?worker:pythonExecutable(root), bundled?[script,...args]:[path.join(root, 'scripts', script), ...args], {
       cwd: bundled?process.env.KANA_WORK_DIR:root, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-      env: {...process.env, HF_HUB_OFFLINE: allowNetwork?'0':'1', HF_HUB_DISABLE_TELEMETRY: '1'},
+      env: {...process.env, PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8', HF_HUB_OFFLINE: allowNetwork?'0':'1', HF_HUB_DISABLE_TELEMETRY: '1'},
     });
     let stdout = '', stderr = '', stderrPending = '', stopping = false, killTimer;
     // stderr 按行缓冲：最后一行可能被 chunk 截断，留在 stderrPending 等下一块。

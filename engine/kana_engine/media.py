@@ -204,7 +204,7 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
     sidecars = [destination.with_suffix(".ass"), destination.with_suffix(".layout.json")]
     if destination.suffix.lower() != ".mp4": raise EngineError("INPUT_INVALID", "Output must have .mp4 extension")
     if not replace and any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
-    project = json.loads(project_path.read_text())
+    project = json.loads(project_path.read_text(encoding="utf-8"))
     layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts)
     assets = {a["id"]: a for a in project["assets"]}
     media = project["media"]
@@ -221,7 +221,7 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".kana-export-", dir=destination.parent) as tmp:
         tmp = Path(tmp)
-        (tmp/"subtitles.ass").write_text(ass)
+        (tmp/"subtitles.ass").write_text(ass, encoding="utf-8")
         (tmp/"layout.json").write_text(json.dumps(layout, ensure_ascii=False, indent=2))
         (tmp/"fonts").mkdir()
         (tmp/"fonts"/font.name).write_bytes(font.read_bytes())

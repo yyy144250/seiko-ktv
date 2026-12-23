@@ -43,7 +43,7 @@ def main():
     if not records:
         raise ValueError("No lyric candidates in the selected OCR region")
     corrections=json.loads(args.corrections.read_text()) if args.corrections else {}
-    project=json.loads((resource_root()/"docs/contracts/examples/project.json").read_text())
+    project=json.loads((resource_root()/"docs/contracts/examples/project.json").read_text(encoding="utf-8"))
     timeline,_=inspect_video(args.video)
     project.update(id=f"screen-{uuid4().hex}",name=args.video.stem,media=timeline,assets=[],lines=[],cues=[])
     project["createdAt"]=project["updatedAt"]=datetime.now(timezone.utc).isoformat()

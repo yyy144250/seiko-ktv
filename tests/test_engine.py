@@ -17,7 +17,7 @@ from kana_engine.runtime import resource_root
 
 @pytest.fixture
 def project():
-    return json.loads((resource_root()/"docs/contracts/examples/project.json").read_text())
+    return json.loads((resource_root()/"docs/contracts/examples/project.json").read_text(encoding="utf-8"))
 
 
 # 同一行里的注音区间不能互相重叠。

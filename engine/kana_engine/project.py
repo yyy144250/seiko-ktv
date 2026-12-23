@@ -65,7 +65,7 @@ def validate(project, *, for_export=False):
     导出缺项抛 `EngineError("INPUT_INCOMPLETE", ...)`。
     时间字段 `startUs` / `endUs` / `durationUs` 均为微秒。
     """
-    schema = json.loads((resource_root() / "docs/contracts/project.schema.json").read_text())
+    schema = json.loads((resource_root() / "docs/contracts/project.schema.json").read_text(encoding="utf-8"))
     errors = list(Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(project))
     if errors:
         raise EngineError("INPUT_INVALID", errors[0].message)

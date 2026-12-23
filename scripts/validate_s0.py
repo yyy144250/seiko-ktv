@@ -42,7 +42,7 @@ def source_record():
 
 def make_project(source, font, audio=None, mode="ruby"):
     timeline, _ = inspect_video(source)
-    template = json.loads((resource_root()/"docs/contracts/examples/project.json").read_text())
+    template = json.loads((resource_root()/"docs/contracts/examples/project.json").read_text(encoding="utf-8"))
     template.update(id="s0-project", name="Kana Studio · 合成媒体验证", media=timeline, assets=[], lines=[], cues=[])
     for identity, role, file, duration in [("video", "source-video", source, timeline["durationUs"]), ("font", "font", font, None)]:
         template["assets"].append({"id": identity, "role": role, "origin": "user", "location": {"kind": "external", "path": str(file.resolve())}, "sha256": digest(file), "byteSize": file.stat().st_size, "durationUs": duration, "timelineOffsetUs": 0, "artifactId": None})

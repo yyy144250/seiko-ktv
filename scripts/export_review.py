@@ -39,7 +39,7 @@ def build_project(snapshot, directory):
         raise EngineError('ASSET_CHANGED', '原视频已变化，请重新检测素材')
     timeline, _ = inspect_video(source)
     root=resource_root()
-    project=json.loads((root/'docs/contracts/examples/project.json').read_text())
+    project=json.loads((root/'docs/contracts/examples/project.json').read_text(encoding='utf-8'))
     now=datetime.now(timezone.utc).isoformat()
     project.update(id='review-'+review['generationId'],name=snapshot.get('title') or source.stem,revision=review['revision'],
                    createdAt=now,updatedAt=now,media=timeline,assets=[],lines=[],cues=[])
