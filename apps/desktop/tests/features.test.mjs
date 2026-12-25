@@ -1,7 +1,7 @@
 // 覆盖：字幕样式、罗马字、SRT、逐词 karaoke 窗口、歌词版本对照。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeStyle} from '../shared/style.mjs';
+import {normalizeStyle, outputFrame, letterbox} from '../shared/style.mjs';
 import {kanaToRomaji, lineRomaji} from '../shared/romaji.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
 import {groupWindows} from '../shared/karaoke-fill.mjs';
@@ -12,6 +12,17 @@ test('style defaults stay at 1080p karaoke look and reject unknown positions', (
   assert.equal(style.position, 'bottom');
   assert.equal(style.fontSizePx, 96);
   assert.equal(style.textColor, '#FF00AAFF');
+  assert.equal(style.frame, 'source');
+});
+
+test('output frame follows the source unless a page size is chosen', () => {
+  assert.deepEqual(outputFrame({frame: 'source'}, 1920, 1080), {width: 1920, height: 1080});
+  assert.deepEqual(outputFrame({frame: '1080x1920'}, 1920, 1080), {width: 1080, height: 1920});
+  assert.deepEqual(outputFrame({frame: 'custom', frameWidth: 1001, frameHeight: 9000}, 1280, 720), {width: 1000, height: 3840});
+  const fitted = letterbox(1080, 1920, 1920, 1080);
+  assert.ok(Math.abs(fitted.width - 100) < 0.01);
+  assert.ok(fitted.height < 50);
+  assert.ok(fitted.top > 20);
 });
 
 test('romaji uses hepburn and readings when present', () => {

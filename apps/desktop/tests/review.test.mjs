@@ -64,6 +64,15 @@ test('karaoke fill is on by default and can be turned off without changing lyric
   const migrated=openReview(legacy,'generation');
   assert.equal(migrated.karaoke,true);assert.equal(migrated.revision,1);
 });
+// 旧稿缺画面宽高时补「跟随原视频」，只升一次 revision。
+test('legacy review without frame size migrates once',()=>{
+  const state=fixture();state.review=openReview(state,'generation');
+  delete state.review.style.frame;delete state.review.style.frameWidth;delete state.review.style.frameHeight;
+  const migrated=openReview(state,'generation');
+  assert.equal(migrated.style.frame,'source');assert.equal(migrated.style.frameWidth,1920);assert.equal(migrated.style.frameHeight,1080);
+  assert.equal(migrated.revision,1);
+  state.review=migrated;assert.equal(openReview(state,'generation').revision,1);
+});
 // 过期 revision、歌词被改过的生成结果，都不能再保存或导出当前工作。
 test('stale results and revision conflicts cannot mutate or export current work',()=>{
   const state=fixture();state.review=openReview(state,'generation');

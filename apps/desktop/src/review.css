@@ -7,10 +7,8 @@
 /* 校对双栏：左侧播放，右侧当前句 */
 .review-workspace{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(340px,1fr);gap:22px;align-items:start}
 /* 视频舞台与加载遮罩 */
-.video-stage{position:relative;background:#2a2030;border-radius:18px;overflow:hidden}
-.video-stage video{width:100%;display:block;max-height:420px}
-.video-stage{min-height:180px;aspect-ratio:16/9}
-.video-stage video{height:100%;object-fit:contain}
+.video-stage{position:relative;background:#2a2030;border-radius:18px;overflow:hidden;max-width:100%;max-height:420px;width:min(100%,calc(420px * var(--frame-ratio,1.7778)));aspect-ratio:var(--frame-ratio,1.7778)}
+.video-stage video{position:absolute;display:block;object-fit:contain}
 .video-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;color:#fff;background:#2a203099;font-size:13px}
 /* 字幕叠加：单句居中；pair 时左句靠左、右句靠右 */
 .subtitle-overlay{position:absolute;bottom:54px;left:4%;right:4%;text-align:center;color:white;font-size:18px;line-height:2;pointer-events:none;text-shadow:0 1px 3px #000,1px 0 2px #000,-1px 0 2px #000}
@@ -55,7 +53,7 @@
 .stage-toggles{display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0}
 .stage-toggles .checkbox{margin:0}
 .stage-field{display:grid;gap:6px;font-size:12px;font-weight:700;color:#8a6780}
-.stage-field select{font-weight:500}
+.stage-field select,.stage-field input[type=number]{font-weight:500}
 .stage-listen{display:flex;align-items:center;gap:8px;margin-top:10px}
 .stage-listen input{width:auto;flex:1}
 .stage-listen button{padding:6px 10px;font-size:12px}
@@ -102,4 +100,4 @@
 .export-form .checkbox{margin:10px 0}
 .export-form .primary{margin-top:8px}
 .ruby-preview rt{font-size:11px;color:#d44878}
-@media(max-width:1100px){.review-workspace{grid-template-columns:1fr}.subtitle-overlay{font-size:22px}.video-stage video{max-height:420px}}
+@media(max-width:1100px){.review-workspace{grid-template-columns:1fr}.subtitle-overlay{font-size:22px}}

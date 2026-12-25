@@ -25,7 +25,7 @@ export type MediaMetadata = {durationUs: number; width: number; height: number; 
 /** 生成选项：是否对齐演唱时间、成片音轨、对齐用的本地 ASR 模型 id。 */
 export type GenerationOptions = {align: boolean; audio: 'separate' | 'original' | 'imported'; model: string};
 /** 校对/导出字幕样式。字号按 1080p 计。 */
-export type ReviewStyle = {fontFamily:string;fontSizePx:number;rubySizePx:number;textColor:string;rubyColor:string;outlineColor:string;sungColor:string;safeMarginYPx:number;position:'top'|'middle'|'bottom'};
+export type ReviewStyle = {fontFamily:string;fontSizePx:number;rubySizePx:number;textColor:string;rubyColor:string;outlineColor:string;sungColor:string;safeMarginYPx:number;position:'top'|'middle'|'bottom';frame?:string;frameWidth?:number;frameHeight?:number};
 /** 对齐器逐词时间，单位微秒。 */
 export type TimedWord = {text:string;startUs:number;endUs:number};
 /** 引擎排版结果，供预览对照导出坐标。 */

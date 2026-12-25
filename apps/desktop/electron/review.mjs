@@ -73,7 +73,8 @@ export function openReview(state, id) {
     const style = normalizeStyle(existing.style);
     const showRomaji = existing.showRomaji === true, showTranslation = existing.showTranslation === true, showChorus = existing.showChorus === true;
     const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
-      || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined;
+      || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined
+      || existing.style?.frame === undefined || existing.style?.frameWidth === undefined || existing.style?.frameHeight === undefined;
     return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
       revision:existing.revision+(migrated?1:0)};
   }

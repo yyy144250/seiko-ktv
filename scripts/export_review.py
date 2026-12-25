@@ -33,10 +33,35 @@ from kana_engine.runtime import resource_root
 from kana_engine.timing import display_ranges
 
 
+def even_frame(value, fallback):
+    """自定义宽高收成 480–3840 的偶数像素。非法值退回 fallback。"""
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError):
+        return fallback
+    number -= number % 2
+    return min(3840, max(480, number))
+
+
+def output_frame(style, timeline):
+    """成片画面像素。跟随原视频时用检测宽高，否则用校对里选定的尺寸。"""
+    mode = (style or {}).get('frame') or 'source'
+    source = (timeline['displayWidth'], timeline['displayHeight'])
+    presets = {
+        '1920x1080': (1920, 1080), '1280x720': (1280, 720), '1080x1920': (1080, 1920),
+        '1080x1080': (1080, 1080), '1440x1080': (1440, 1080),
+    }
+    if mode == 'custom':
+        return even_frame(style.get('frameWidth'), source[0]), even_frame(style.get('frameHeight'), source[1])
+    return presets.get(mode, source)
+
+
 def review_style(review, timeline):
-    """把校对样式收成工程 style 字段。字号按 1080p 基准随视频高度缩放。"""
-    scale = timeline['displayHeight'] / 1080
+    """把校对样式收成工程 style 字段。跟随原视频时字号仍按视频高度相对 1080 缩放。"""
     style = review.get('style') or {}
+    canvas_width, canvas_height = output_frame(style, timeline)
+    source = (timeline['displayWidth'], timeline['displayHeight'])
+    scale = (timeline['displayHeight'] if (canvas_width, canvas_height) == source else min(canvas_width, canvas_height)) / 1080
     font = float(style.get('fontSizePx') or 56)
     ruby = float(style.get('rubySizePx') or 26)
     margin = float(style.get('safeMarginYPx') or 72)
@@ -45,7 +70,7 @@ def review_style(review, timeline):
         value = style.get(key) or fallback
         return value if isinstance(value, str) and len(value) == 9 and value.startswith('#') else fallback
     return dict(mode=review['mode'], layout=review.get('layout', 'single'), countdown=bool(review.get('countdown', False)),
-                canvasWidth=timeline['displayWidth'], canvasHeight=timeline['displayHeight'], fontAssetId='font',
+                canvasWidth=canvas_width, canvasHeight=canvas_height, fontAssetId='font',
                 fontSizePx=font * scale, rubySizePx=ruby * scale, rubyGapPx=8 * scale, lineGapPx=18 * scale,
                 outlinePx=3 * scale, safeMarginXPx=96 * scale, safeMarginYPx=margin * scale, position=position,
                 textColor=color('textColor', '#FFFFFFFF'), rubyColor=color('rubyColor', '#FFFFFFFF'),

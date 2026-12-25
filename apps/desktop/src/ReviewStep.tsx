@@ -15,7 +15,7 @@ import {displayRanges,leadInMs} from '../shared/timing.mjs';
 import {countdownEligible,countdownOn,countdownState,karaokeOn,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {groupProgress,lyricGroups} from '../shared/karaoke-fill.mjs';
-import {cssColor,normalizeStyle,BUNDLED_FONT} from '../shared/style.mjs';
+import {cssColor,normalizeStyle,outputFrame,letterbox,FRAME_PRESETS,BUNDLED_FONT} from '../shared/style.mjs';
 import {lineRomaji} from '../shared/romaji.mjs';
 import {issueLabel} from '../shared/lyric-compare.mjs';
 import {WaveformTimeline} from './WaveformTimeline';
@@ -30,6 +30,7 @@ function styleSummary(review:Review) {
     leadInMs(review.leadInMs)===0?'不提前':`提前 ${(leadInMs(review.leadInMs)/1000).toFixed(1)} 秒`,
     `${normalizeStyle(review.style).fontSizePx}px`,
     normalizeStyle(review.style).position==='top'?'靠上':normalizeStyle(review.style).position==='middle'?'居中':'靠下',
+    FRAME_PRESETS.find(item=>item.id===normalizeStyle(review.style).frame)?.label||'跟随原视频',
   ].join(' · ');
 }
 
@@ -62,12 +63,22 @@ function SingingLine({line,mode,position}:{line:ReviewLine;mode:Review['mode'];p
 }
 
 /** 画面设置条：pair/single、注音样式、karaoke、倒计时、提前量、试听音轨和音量。 */
-function StageControl({review,disabled,onChange,listen,media,volume,muted,position,onListen,onVolume,onMuted}:{
+function StageControl({review,disabled,onChange,listen,media,volume,muted,position,videoWidth,videoHeight,onListen,onVolume,onMuted}:{
   review:Review;disabled:boolean;onChange:(review:Review)=>void;
   listen:'original'|'instrumental'|'vocals';media:ReviewMedia|null;volume:number;muted:boolean;position:number;
+  videoWidth?:number;videoHeight?:number;
   onListen:(value:'original'|'instrumental'|'vocals')=>void;onVolume:(value:number)=>void;onMuted:(value:boolean)=>void;
 }) {
   const layout=stageLayout(review);
+  const style=normalizeStyle(review.style);
+  const frame=outputFrame(style, videoWidth, videoHeight);
+  function setFrame(id:string){
+    const next={...style, frame:id};
+    if(id==='custom' && style.frame!=='custom'){
+      next.frameWidth=frame.width; next.frameHeight=frame.height;
+    }
+    onChange({...review, style:next});
+  }
   return <section className="stage-bar" aria-label="画面设置">
     <div className="stage-bar-head"><strong>画面设置</strong><span>改完直接看上方画面</span></div>
     <div className="stage-grid">
@@ -102,7 +113,15 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
       <label className="stage-field">注音颜色<input type="color" disabled={disabled} value={cssColor(normalizeStyle(review.style).rubyColor)} onChange={e=>onChange({...review,style:{...normalizeStyle(review.style),rubyColor:e.target.value+'FF'}})}/></label>
       <label className="stage-field">描边颜色<input type="color" disabled={disabled} value={cssColor(normalizeStyle(review.style).outlineColor)} onChange={e=>onChange({...review,style:{...normalizeStyle(review.style),outlineColor:e.target.value+'FF'}})}/></label>
       <label className="stage-field">下边距<input type="range" min="24" max="240" value={normalizeStyle(review.style).safeMarginYPx} disabled={disabled} onChange={e=>onChange({...review,style:{...normalizeStyle(review.style),safeMarginYPx:Number(e.target.value)}})}/></label>
+      <label className="stage-field">画面宽高<select disabled={disabled} value={style.frame} onChange={e=>setFrame(e.target.value)}>
+        {FRAME_PRESETS.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
+      </select></label>
+      {style.frame==='custom'&&<>
+        <label className="stage-field">宽度（像素）<input type="number" min="480" max="3840" step="2" disabled={disabled} value={review.style?.frameWidth??style.frameWidth} onChange={e=>onChange({...review,style:{...style,frame:'custom',frameWidth:Number(e.target.value)}})}/></label>
+        <label className="stage-field">高度（像素）<input type="number" min="480" max="3840" step="2" disabled={disabled} value={review.style?.frameHeight??style.frameHeight} onChange={e=>onChange({...review,style:{...style,frame:'custom',frameHeight:Number(e.target.value)}})}/></label>
+      </>}
     </div>
+    <p className="help">当前成片画面 {frame.width} × {frame.height}。原视频按比例放进这块画面，空余处留边，不会拉伸。保存后预览坐标与导出一致。</p>
     <p className="help">字体使用{BUNDLED_FONT.name}，与成片烧录字形一致。字号、颜色和位置会同时用于预览和导出。</p>
     <div className="stage-toggles">
       <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.showRomaji} onChange={e=>onChange({...review,showRomaji:e.target.checked})}/>显示罗马字</label>
@@ -137,9 +156,8 @@ function LayoutOverlay({layout,position,review}:{layout:LayoutPreview;position:n
     if(!node||!stage)return;
     const update=()=>{
       const sw=stage.clientWidth, sh=stage.clientHeight;
-      const vw=video?.videoWidth||layout.width, vh=video?.videoHeight||layout.height;
-      const scale=Math.min(sw/Math.max(1,vw), sh/Math.max(1,vh));
-      const width=vw*scale, height=vh*scale;
+      const scale=Math.min(sw/Math.max(1,layout.width), sh/Math.max(1,layout.height));
+      const width=layout.width*scale, height=layout.height*scale;
       setFrame({left:(sw-width)/2, top:(sh-height)/2, width, height});
     };
     update();
@@ -239,8 +257,8 @@ export function LyricRuby({line,mode}:{line:ReviewLine;mode:Review['mode']}) {
  * 校对主界面。`dirty` 表示本地 Review 与已保存快照不一致。
  * 编辑会把 `confirmed` 清掉，除非补丁显式带上 confirmed。
  */
-export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,onSave,onContinue,onRefine,engineLayout,layoutPending}: {
-  generated?:GeneratedLine[];review:Review;media:ReviewMedia|null;duration:number;busy:boolean;dirty:boolean;
+export function ReviewStep({generated,review,media,duration,videoWidth,videoHeight,busy,dirty,onChange,onSave,onContinue,onRefine,engineLayout,layoutPending}: {
+  generated?:GeneratedLine[];review:Review;media:ReviewMedia|null;duration:number;videoWidth?:number;videoHeight?:number;busy:boolean;dirty:boolean;
   onChange:(review:Review)=>void;onSave:()=>void;onContinue:()=>void;
   onRefine:(id:string)=>Promise<{startUs:number;endUs:number;readings:ReviewLine['readings'];issues:string[];words?:ReviewLine['words']}|null>;
   engineLayout?:LayoutPreview|null;layoutPending?:boolean;
@@ -326,11 +344,15 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
     return ()=>window.removeEventListener('keydown',keydown);
   });
   if(!line)return <section className="editor-panel"><h1>歌词已全部删除</h1><p>可以撤销恢复内容，或保存这份空白校对草稿。</p><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button><button disabled={!redo.length||busy} onClick={redoEdit}>重做</button><button disabled={!dirty||busy} onClick={onSave}>保存校对</button></section>;
+  const page=outputFrame(review.style, videoWidth, videoHeight);
+  const fitted=letterbox(page.width, page.height, videoWidth||page.width, videoHeight||page.height);
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 04 · REVIEW</p><h1>逐句校对</h1><p>播放 MV，检查歌词、时间和平假名。修改会单独保存，保留原始生成结果。</p></div><button disabled={busy||!dirty} onClick={onSave}>{dirty?'保存校对':'校对已保存'}</button></section>
     <div className="review-workspace">
       <section className="editor-panel playback-panel">
-        <div className="video-stage"><video ref={video} controls preload="auto" src={media?.video} muted={muted||listen!=='original'}
+        <div className="video-stage" style={{['--frame-ratio' as string]: page.width / page.height}}>
+          <video ref={video} controls preload="auto" src={media?.video} muted={muted||listen!=='original'}
+          style={{left:`${fitted.left}%`, top:`${fitted.top}%`, width:`${fitted.width}%`, height:`${fitted.height}%`}}
           onLoadedData={()=>{setFrameReady(true);setBuffering(false);setPlayError('');}} onWaiting={()=>{setBuffering(true);audio.current?.pause();}} onCanPlay={()=>setBuffering(false)} onPlaying={()=>{setFrameReady(true);setBuffering(false);setPlayError('');playAudio();}}
           onError={()=>setPlayError('视频加载失败，请检查素材是否仍存在或编码是否受支持')}
           onPlay={()=>{if(audible&&audio.current){sync();audio.current.play().catch(()=>setPlayError('音轨播放失败，请重新选择音轨'));}}}
@@ -345,7 +367,7 @@ export function ReviewStep({generated,review,media,duration,busy,dirty,onChange,
         {layoutPending&&<p className="help" role="status">正在按成片规则计算预览排版，完成后会自动切换。你可以先继续校对。</p>}
         {!layoutPending&&engineLayout&&<p className="help">当前预览使用与导出相同的排版坐标。修改样式或时间后请先保存，再刷新对照。</p>}
         {!layoutPending&&!engineLayout&&<p className="help">保存校对且时间有效后，预览会切换到与成片一致的引擎排版。</p>}
-        <StageControl review={review} disabled={busy} onChange={onChange} listen={listen} media={media} volume={volume} muted={muted} position={position}
+        <StageControl review={review} disabled={busy} onChange={onChange} listen={listen} media={media} volume={volume} muted={muted} position={position} videoWidth={videoWidth} videoHeight={videoHeight}
           onListen={value=>{setListen(value);setPlayError('');}} onVolume={setVolume} onMuted={setMuted}/>
         <WaveformTimeline durationUs={duration} position={position} lines={review.lines} selected={index}
           sourceUrl={media?.vocals||media?.video} disabled={busy}
@@ -410,7 +432,7 @@ export function ExportStep({review,duration,busy,dirty,progress,lastExport,hasIn
         {stageLayout(review)==='pair'&&review.lines[1]&&<div className="pair-right"><LyricRuby line={review.lines[1]} mode={review.mode}/></div>}
       </div>}
       <label className="label" htmlFor="export-audio">输出音轨</label><select id="export-audio" value={review.audio} onChange={e=>onChange({...review,audio:e.target.value as Review['audio']})}><option value="original">原声（包含人声）</option>{hasInstrumental&&<option value="instrumental">生成的伴奏（去除人声）</option>}</select>
-      <p className="help">保留原视频尺寸与全长，输出 H.264 / AAC MP4。使用同一份校对快照生成 ASS 和布局记录。</p>
+      <p className="help">按校对页选定的画面宽高输出 H.264 / AAC MP4，时长与原视频相同。原画面等比放入，空余留边。ASS 和布局记录使用同一份校对快照。</p>
       <p>{review.lines.length} 句 · {missing} 句尚未确认 · {invalid} 句时间问题</p>
       {missing>0&&<label className="checkbox"><input type="checkbox" checked={allow} onChange={e=>setAllow(e.target.checked)}/>我已了解仍有未确认内容，本次使用这些候选导出</label>}
       {dirty&&<button onClick={onSave}>保存样式与校对</button>}
