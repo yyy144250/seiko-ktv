@@ -96,7 +96,10 @@ function App({back}:{back:()=>void}) {
       setProgress(value.message || '');
       setProgressRatio(typeof value.ratio === 'number' ? value.ratio : null);
     });
-    const offGeneration = api.onGeneration(generation => setWorkspace(current => ({...current, generation})));
+    const offGeneration = api.onGeneration(generation => {
+      setWorkspace(current => ({...current, generation, review:undefined, recoveredFromBackup:false}));
+      setReview(null); setReviewMedia(null); setEngineLayout(null);
+    });
     const offAgent = api.onAgent(value => setAgentStatus(value.active ? value : null));
     const offAgentReload = api.onAgentReload(data => {
       setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
@@ -201,7 +204,7 @@ function App({back}:{back:()=>void}) {
     await action(async()=>{
       const updated=await unwrap(api.saveReview(review));
       generationId=updated.generationId;
-      setWorkspace(current=>({...current,review:updated}));setReview(current=>current===review?updated:current&&{...current,revision:updated.revision});
+      setWorkspace(current=>({...current,review:updated,recoveredFromBackup:false}));setReview(current=>current===review?updated:current&&{...current,revision:updated.revision});
       success=true;
       setNotice('校对已保存，不需要重新运行生成任务');
       setEngineLayout(null);
@@ -266,7 +269,7 @@ function App({back}:{back:()=>void}) {
     await action(async () => {
       const updated = await unwrap(api.importInstrumental());
       setWorkspace(updated);
-      setGenerationOptions(current => ({...current, audio: 'imported'}));
+      if (updated.importedInstrumental) setGenerationOptions(current => ({...current, audio: 'imported'}));
       setNotice(updated.importedInstrumental ? `已导入伴奏：${updated.importedInstrumental.name}` : '未选择伴奏');
     });
   }
@@ -282,6 +285,28 @@ function App({back}:{back:()=>void}) {
       setNotice('素材检测完成');
     });
     setChoosingVideo(false);
+  }
+  async function acknowledgeRecovery() {
+    const projectId=workspace.projectId;
+    if (!api || !projectId || busy || saving) return;
+    await action(async()=>{
+      await unwrap(api.acknowledgeRecovery({projectId}));
+      setWorkspace(current=>({...current,recoveredFromBackup:false}));
+    });
+  }
+  async function restoreGeneration() {
+    const projectId=workspace.projectId, generationId=workspace.generation?.id;
+    if (!api || !projectId || !generationId || busy || saving || dirty || reviewDirty || profileDirty) return;
+    setBusy(true); setProgress('正在核对原视频和上一版生成记录…'); setProgressRatio(null);
+    await action(async()=>{
+      const restored=await unwrap(api.restoreGeneration({projectId,generationId}));
+      setWorkspace(restored);
+      setReview(null); setReviewMedia(null); setEngineLayout(null);
+      if (restored.generation) setGenerationOptions({...restored.generation.options,
+        model:canonicalAsrModel(restored.generation.options.model)||DEFAULT_ASR_MODEL});
+      setNotice(restored.review?'已恢复上一版生成结果和校对稿，可继续逐句校对':'已恢复上一版生成结果，可进入校对');
+    });
+    setBusy(false);
   }
   /** 启动生成。歌词未保存或校对 dirty 时拒绝。 */
   async function startGeneration() {
@@ -307,7 +332,7 @@ function App({back}:{back:()=>void}) {
     await action(async () => {
       if (!api) { setWorkspace({...workspace, text, title, source}); setNotice('已保存到当前预览会话；关闭页面后不会保留'); success = true; return; }
       const updated = await unwrap(api.saveDraft({revision: workspace.revision, text, title, source}));
-      setWorkspace(current => ({...current, revision: updated.revision, text: updated.text, title: updated.title, source: updated.source}));
+      setWorkspace(current => ({...current, revision: updated.revision, text: updated.text, title: updated.title, source: updated.source, importedSubtitles:updated.importedSubtitles, recoveredFromBackup:updated.recoveredFromBackup}));
       setText(current => current === text ? updated.text : current);
       setTitle(current => current === title ? updated.title : current);
       setNotice('歌词草稿已保存到本机工作区');
@@ -336,6 +361,7 @@ function App({back}:{back:()=>void}) {
   /** 列出或安装本地模型。 */
   async function modelAction(id?:string){
     if(!api||busy)return;setBusy(true);
+    setProgress(id?'正在下载并安装本地模型…':'正在检查本地模型…');setProgressRatio(null);
     await action(async()=>{setModels(await unwrap(id?api.installModel({id}):api.listModels()));setNotice(id?'模型已安装，可用于本地处理':'模型状态已刷新');});setBusy(false);
   }
   /**
@@ -425,12 +451,23 @@ function App({back}:{back:()=>void}) {
       <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? '桌面模式' : '浏览器界面预览'}</div></header>
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {agentStatus?.active && <div role="status" className="notice">{agentStatus.message || 'AI 正在操作当前项目'}。完成后界面会自动刷新。</div>}
+      {workspace.recoveredFromBackup && <div className="recovery-banner" role="status">
+        <span>项目文件损坏或缺失，已恢复上一次备份。请核对最近的歌词和校对修改。</span>
+        <button disabled={busy||saving||!!agentStatus?.active} onClick={acknowledgeRecovery}>已核对</button>
+      </div>}
+      {page==='processing' && !busy && workspace.generation?.previousId &&
+        ['interrupted','cancelled','failed','partial'].includes(workspace.generation.status) &&
+        <div className="recovery-banner" role="status">
+          <span>本次生成未全部完成。可以重新生成，也可以恢复上次的结果和已保存的校对稿。</span>
+          <button disabled={dirty||reviewDirty||profileDirty||saving||!!agentStatus?.active} onClick={restoreGeneration}>恢复上一版</button>
+        </div>}
       {error && <div role="alert" className="notice error">{error}<button aria-label="关闭错误" onClick={() => setError('')}>×</button></div>}
       {notice && <div role="status" className="notice">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
       {choosingVideo && <JobProgress message={progress||'正在检测素材，请稍候…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
       {busy && page !== 'processing' && page !== 'lyrics' && page !== 'export' && <JobProgress message={progress || '任务处理中…'} elapsedMs={elapsedMs} ratio={progressRatio} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})}/>}
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onRelocate={relocateVideo} onContinue={()=>setPage('lyrics')}/>
-      : page === 'processing' ? <ProcessingStep video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
+      : page === 'processing' ? <ProcessingStep revision={workspace.revision} checkGeneration={api?.checkGeneration}
+          onModels={()=>{navigate('settings'); void modelAction();}} video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
       : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} videoWidth={workspace.video?.metadata?.width} videoHeight={workspace.video?.metadata?.height} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onExportSidecar={exportSidecar} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <fieldset className="lyrics-lock" disabled={!!agentStatus?.active}>

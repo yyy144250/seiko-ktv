@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('kana', {
   // —— 当前工作区草稿 ——
   // workspace:load：读取主进程内存中的公开 state（不含密钥、不含本地绝对路径细节）。
   load: () => ipcRenderer.invoke('workspace:load'),
+  acknowledgeRecovery: value => ipcRenderer.invoke('recovery:acknowledge', value),
+  restoreGeneration: value => ipcRenderer.invoke('recovery:restore', value),
   // draft:save：带 revision 保存歌词草稿；版本不一致时主进程会拒绝。
   saveDraft: value => ipcRenderer.invoke('draft:save', value),
   // lyrics:import：弹出系统文件框，读入 txt 歌词。
@@ -62,6 +64,7 @@ contextBridge.exposeInMainWorld('kana', {
   importInstrumental: () => ipcRenderer.invoke('instrumental:import'),
 
   // —— 生成 ——
+  checkGeneration: value => ipcRenderer.invoke('generation:preflight', value),
   startGeneration: value => ipcRenderer.invoke('generation:start', value),
   revealGeneration: value => ipcRenderer.invoke('generation:reveal', value),
 

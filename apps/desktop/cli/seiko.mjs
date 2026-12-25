@@ -20,6 +20,7 @@ import {callControl, guiAlive, waitForControl} from './control-client.mjs';
 const HELP = `seiko 命令行
 
 成功时 stdout 为 JSON。失败时 stderr 为 {"ok":false,"error":"..."}。
+导出只创建新文件。导出视频时还会生成同名 .ass 和 .layout.json，任一文件已存在都需换名。
 
   status [--project ID|名称]
   project list

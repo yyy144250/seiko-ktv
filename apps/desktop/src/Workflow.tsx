@@ -8,9 +8,10 @@
  * React：`ProcessingStep` 用 `useState` 保存歌词 SHA-256，用 `useEffect` 在
  * 正文变化时重新计算 digest，以判断生成结果是否过期。
  */
-import type { Workspace, Generation, GenerationOptions, GeneratedLine } from './types';
+import type { Workspace, Generation, GenerationOptions, GeneratedLine, GenerationPreflight, KanaAPI } from './types';
+import {unwrap} from './types';
 import { useEffect, useState } from 'react';
-import {ASR_MODELS} from '../shared/models.mjs';
+import {ASR_MODELS, SEPARATOR_MODEL} from '../shared/models.mjs';
 import {issueLabel} from '../shared/lyric-compare.mjs';
 
 /** 制作步骤 id。设置页不在此联合类型中，由导航单独处理。 */
@@ -123,12 +124,13 @@ const phaseStatus: Record<string, string> = {pending:'等待', running:'处理�
  * 第三步：确认素材、选择生成选项、查看阶段状态和逐行结果。
  * `stale` 为真表示当前视频或歌词 digest 与这份生成结果不一致。
  */
-export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, options, onOptions, generation, progress, elapsedMs, ratio, importedInstrumental, onStart, onCancel, onReveal, onSave, onInspect, onImportInstrumental, onLyrics, onMedia, onReview}: {
+export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, options, onOptions, generation, progress, elapsedMs, ratio, importedInstrumental, onStart, onCancel, onReveal, onSave, onInspect, onImportInstrumental, onLyrics, onMedia, onReview, revision, checkGeneration, onModels}: {
   video: Workspace['video']; text: string; lineCount: number; dirty: boolean; busy: boolean; desktop: boolean;
   options: GenerationOptions; onOptions: (value: GenerationOptions) => void; generation?: Generation | null;
   progress?: string; elapsedMs?: number; ratio?: number | null; importedInstrumental?: Workspace['importedInstrumental'];
   onStart: () => void; onCancel: () => void; onReveal: () => void; onSave: () => void; onInspect: () => void;
   onImportInstrumental: () => void; onLyrics: () => void; onMedia: () => void; onReview:()=>void;
+  revision: number; checkGeneration?: KanaAPI['checkGeneration']; onModels: () => void;
 }) {
   const [digest, setDigest] = useState('');
   // 正文变化时重新计算 SHA-256。`current` 防止过期的异步结果覆盖新 digest。
@@ -141,7 +143,26 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
     return () => { current = false; };
   }, [text]);
   const stale = generation && (generation.videoId !== video?.id || generation.textDigest !== digest);
-  const canStart = desktop && !busy && !dirty && lineCount > 0 && Boolean(video?.metadata?.audioCodec);
+  const canCheck = desktop && !busy && !dirty && lineCount > 0 && Boolean(video?.metadata?.audioCodec)
+    && (options.audio !== 'imported' || Boolean(importedInstrumental));
+  const [check, setCheck] = useState<GenerationPreflight | null>(null);
+  const [checkError, setCheckError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const videoId = video?.id;
+  // 快速切换选项时只检查最后一次。开始生成时主进程仍会用当时的磁盘状态再检查。
+  useEffect(() => {
+    setCheck(null);
+    setCheckError('');
+    if (!canCheck || !videoId || !checkGeneration) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      unwrap(checkGeneration({videoId, revision, options})).then(result => {
+        if (current) setCheck(result);
+      }).catch(error => { if (current) setCheckError(error.message || '模型检查失败'); });
+    }, 150);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [canCheck, videoId, revision, options, checkGeneration, retry, importedInstrumental?.sha256]);
+  const canStart = canCheck && check?.missing.length === 0;
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 03 · GENERATE</p>
       <h1>生成字幕与伴奏</h1><p>确认素材与生成内容，处理结果会作为可检查的候选保存。</p></div>
@@ -158,22 +179,38 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
         <fieldset className="generation-options" disabled={busy}>
           <legend>本次生成内容</legend>
           <div className="source-box"><strong>平假名读音</strong><p className="help">根据本地词典生成汉字读音，每次都会生成；特殊唱法可在后续校对。</p></div>
-          <label className="checkbox"><input type="checkbox" checked={options.align} onChange={e=>onOptions({...options, align:e.target.checked})}/>生成演唱时间候选</label>
-          {options.align && <><select aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></>}
+          {check?.useImportedTiming ? <p className="help">沿用已导入的字幕时间轴，跳过模型对齐。</p> : <>
+            <label className="checkbox"><input type="checkbox" checked={options.align} onChange={e=>onOptions({...options, align:e.target.checked})}/>生成演唱时间候选</label>
+            {options.align ? <><select aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></> : <p className="help">跳过对齐后，请在校对页逐句标记起止时间。</p>}
+          </>}
           <label className="label" htmlFor="generation-audio">成片音轨</label>
           <select id="generation-audio" value={options.audio} onChange={e=>onOptions({...options,audio:e.target.value as GenerationOptions['audio']})}><option value="separate">生成伴奏 · 去除人声</option><option value="original">保留原声 · 跳过分离</option><option value="imported">使用已导入伴奏</option></select>
           <div className="review-controls"><button type="button" disabled={!desktop||busy} onClick={onImportInstrumental}>导入自备伴奏</button>{importedInstrumental&&<span className="help">已导入：{importedInstrumental.name}</span>}</div>
           {options.audio==='imported'&&!importedInstrumental&&<p className="warning">请先导入与这支 MV 等长的伴奏。时长不一致时会拒绝，不会自动拉伸。</p>}
-          <p className="help">生成过程在本机执行，不发送歌词或音频。需要的模型必须已安装。导入字幕时间轴仍在歌词页完成。</p>
+          {canCheck && <div className="source-box" role="status">
+            <strong>本地模型检查</strong>
+            {checkError ? <p className="warning">{checkError}</p> : !check ? <p className="help">正在检查所选项需要的模型…</p>
+              : check.required.length ? check.required.map(item => <p className="help" key={item.id}>
+                {item.name} · {check.missing.some(m=>m.id===item.id) ? '缺少模型' : item.id===SEPARATOR_MODEL && check.reuseStems ? '已校验可复用的伴奏和人声' : '已安装'}
+              </p>) : <p className="help">当前选项无需安装分离或对齐模型。</p>}
+            {(checkError || check?.missing.length) ? <div className="review-controls">
+              <button type="button" onClick={onModels}>前往模型设置</button>
+              {check?.missing.some(m=>m.id===SEPARATOR_MODEL) && <button type="button" onClick={()=>onOptions({...options,audio:'original'})}>改用原声</button>}
+              {check?.missing.some(m=>m.id===options.model) && <button type="button" onClick={()=>onOptions({...options,align:false})}>改为手动校时</button>}
+              <button type="button" onClick={()=>setRetry(n=>n+1)}>重新检查</button>
+            </div> : null}
+          </div>}
+          <p className="help">生成过程在本机执行，不发送歌词或音频。</p>
         </fieldset>
         <div className="step-actions"><button className="primary" disabled={!canStart} onClick={onStart}>{busy ? '正在处理…' : generation ? '重新生成候选' : '开始生成'}</button>{busy && <button onClick={onCancel}>取消任务</button>}
           <p className="help">修改歌词后需先保存。每次生成使用独立结果目录，保留已有正文与历史产物。</p></div>
       </section>
       <aside className="review-panel"><span className="mini-label">任务与结果</span><h2>{generation ? phaseStatus[generation.status] || generation.status : '准备好后开始生成'}</h2>
         {generation ? <>
+          {generation.status==='interrupted' && <p className="warning">上次生成意外中断。检查素材和模型后，点击「重新生成候选」重试。已有伴奏和人声通过校验后会自动复用。</p>}
           {stale && <p className="warning">当前素材或歌词与这份结果不一致。以下显示历史候选，请为当前输入重新生成。</p>}
           <ol className="phase-list">{generation.phases.map(p=><li key={p.id}><strong>{p.label}</strong><span className={'badge phase-'+p.status}>{phaseStatus[p.status] || p.status}</span>{p.message && <p>{p.message}</p>}</li>)}</ol>
-          {generation.error && <p className="warning">{generation.error}</p>}
+          {generation.error && generation.status!=='interrupted' && <p className="warning">{generation.error}</p>}
           {generation.artifacts.length > 0 && <p className="help">已保存：{generation.artifacts.map(a=>a.name==='instrumental.wav'?'伴奏':'人声').join('、')}</p>}
           {generation.lines.some(line=>line.timing?.issues?.length)&&<p className="warning">对齐提示：{Object.entries(generation.lines.reduce((counts,line)=>{for(const issue of line.timing?.issues||[])counts[issue]=(counts[issue]||0)+1;return counts;},{} as Record<string,number>)).map(([issue,count])=>`${issueLabel(issue)} ×${count}`).join('，')}。请在校对页逐句确认，模型精度不会因为提示变多而自动变准。</p>}
           <div className="review-actions"><button className="primary" disabled={!desktop||busy||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在{window.kana?.fileManager || 'Finder'}中查看结果</button></div>

@@ -22,13 +22,15 @@
  */
 
 import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
-import { readFile, writeFile, mkdir, rename, stat, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, stat, copyFile } from 'node:fs/promises';
 import { mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runPython as executePython } from './python-runner.mjs';
-import { generateArtifacts, generationOptions, publicGeneration, hashFile, sameGenerationInput } from './generation.mjs';
+import { generateArtifacts, generationOptions, publicGeneration, hashFile } from './generation.mjs';
+import {generateBatch} from './batch-generation.mjs';
+import {createGenerationPreflight, requireAsrModel} from './generation-preflight.mjs';
 import { cleanText, lyricLines, validateProfile, publicProfile, textDigest } from './domain.mjs';
 import { requestModel } from './model-client.mjs';
 import { openReview, validateReview, requireExportable, requireCurrentGeneration } from './review.mjs';
@@ -41,6 +43,9 @@ import {attachVideos,songTitle} from './projects.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
+import {recoverInterrupted, previousGenerationId, restoreGeneration} from './recovery.mjs';
+import {chooseExportPath} from './export-dialog.mjs';
+import {saveSidecar} from './export-files.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
 import {Studio, runStudioCommand} from './studio.mjs';
 import {startControlServer, writeGuiLock} from './control.mjs';
@@ -74,7 +79,7 @@ let active = null, saving = Promise.resolve();
 // agentBusy：命令行或 MCP 正在操作时的任务名，用来挡住窗口里的并行长任务。
 let uiDirty = false, agentBusy = null, agentController = null, controlServer = null;
 // 串行化「检查 active / 停掉旧排版 / 登记新任务」，避免两个请求同时看到空闲。
-let taskGate = Promise.resolve();
+let taskGate = Promise.resolve(), agentFinished = Promise.resolve();
 
 /**
  * 把内存 state 收成可以发给渲染进程的视图。
@@ -150,7 +155,11 @@ function handle(channel, fn) {
       if (agentBusy && !AGENT_READONLY.has(channel)) throw new Error('正在' + agentBusy + '，请稍候');
       return {ok: true, value: await fn(value)};
     }
-    catch (error) { return {ok: false, error: error.message || '操作失败'}; }
+    catch (error) {
+      const message = error.code === 'ENOSPC' ? '磁盘空间不足，请释放空间后重试'
+        : error.name === 'AbortError' ? '已取消当前任务' : error.message;
+      return {ok: false, error: message || '操作失败'};
+    }
   });
 }
 
@@ -320,6 +329,20 @@ window.webContents.on('will-prevent-unload', event => {
 // —— IPC：workspace:load ——
 // 返回当前公开 state。UI 启动或重新载入时调用。无输入。
 handle('workspace:load', publicState);
+handle('recovery:acknowledge', input => transaction(()=>{
+  if (blockingTask() || !input.projectId || input.projectId !== state.projectId) throw new Error('请先打开当前项目并等待任务完成');
+  delete state.recoveredFromBackup;
+  return true;
+}));
+handle('recovery:restore', input => task(async signal => {
+  if (uiDirty || !input.projectId || input.projectId !== state.projectId) throw new Error('请先保存当前修改，再恢复上一版');
+  const restored = await transaction(async ()=>{
+    await restoreGeneration(state, storage, input.generationId, signal);
+    return publicState();
+  });
+  mediaTokens.clear();
+  return restored;
+}, {label:'恢复上一版生成结果'}));
 handle('workspace:dirty', value => { uiDirty = value === true; return true; });
 
 // —— IPC：library:list ——
@@ -405,15 +428,10 @@ handle('library:action',input=>task(async()=>{
   if(!['new','open'].includes(action))throw new Error('未知项目操作');
   const key=action==='new'?await createSong(root,blank(),name,undefined,false,input.folder??null):id;
   const song=await readSong(root,key);
+  if(song.generation?.status==='running')throw new Error('其他进程正在生成此项目，请稍后再打开');
   storage=await projectFolder(root,key);
   state={...song,profiles:config.profiles};
   mediaTokens.clear();
-  // 上次若在生成中途退出，磁盘上会留下 status=running。打开时改成 interrupted，避免 UI 以为任务还在跑。
-  if(state.generation?.status==='running'){
-    state.generation.status='interrupted';
-    for(const phase of state.generation.phases)if(['running','pending'].includes(phase.status))phase.status='interrupted';
-    await persist();
-  }
 }), {label:'处理项目'});
 
 /**
@@ -451,6 +469,7 @@ handle('models:install', input=>task(async signal=>{
 // 保存成功后 revision+1。若导入字幕的正文已被改掉，丢弃 importedSubtitles。
 handle('draft:save', input => transaction(() => {
   if (input.revision !== state.revision) throw new Error('工作区已更新，请重新载入后再保存');
+  delete state.recoveredFromBackup;
   state.text = cleanText(input.text); state.title = cleanText(input.title, 300);
   state.source = ['paste', 'model', 'asr','website'].includes(input.source) ? input.source : 'paste';
   if(state.importedSubtitles?.text!==state.text)state.importedSubtitles=null;
@@ -582,6 +601,17 @@ handle('video:inspect', () => task(async signal => {
   });
 }), {label:'检测素材'});
 
+// 只读预检不占用任务槽，避免用户切换选项时阻塞校对或模型安装。
+handle('generation:preflight', input => {
+  if (!state.video?.metadata || input.videoId !== state.video.id || input.revision !== state.revision)
+    throw new Error('项目已变化，请重新检查素材和歌词');
+  const importedCues = state.importedSubtitles?.videoId === state.video.id && state.importedSubtitles.text === state.text
+    ? state.importedSubtitles.cues : undefined;
+  return createGenerationPreflight({root, signal: AbortSignal.timeout(30000)})({
+    storage, video: state.video, options: input.options, importedCues, importedInstrumental: state.importedInstrumental,
+  });
+});
+
 // —— IPC：generation:start / generation:reveal ——
 // 开始前核对 videoId、revision、正文，防止用过期草稿生成。
 // 若已有校对稿，先归档到 reviewHistory。publish 把阶段进度推给 UI。
@@ -589,16 +619,32 @@ handle('generation:start', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id || input.revision !== state.revision || cleanText(input.text) !== state.text) throw new Error('素材或歌词已变化，请保存当前草稿后再生成');
   const options = generationOptions(input.options);
   const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
-  if(state.review)await transaction(()=>{state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};});
-  const result = await generateArtifacts({root, storage, video: structuredClone(state.video), text: state.text, options, signal, runPython, importedCues,
+  const {missing,message}=await createGenerationPreflight({root,signal})({
+    storage,video:state.video,options,importedCues,importedInstrumental:state.importedInstrumental,
+  });
+  if(missing.length)throw new Error(message);
+  if(input.videoId !== state.video?.id || input.revision !== state.revision)throw new Error('素材或歌词已变化，请重新生成');
+  const result = await generateArtifacts({root, storage, previousId:previousGenerationId(state), video: structuredClone(state.video), text: state.text, options, signal, runPython, importedCues,
     importedInstrumental: state.importedInstrumental,
     publish: async result => {
-      await transaction(() => { state.generation = result; });
+      await transaction(() => {
+        if(state.review) {
+          state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
+          state.review=null;
+        }
+        delete state.recoveredFromBackup;
+        state.generation = result;
+      });
       if (!window.isDestroyed()) window.webContents.send('generation:progress', publicGeneration(result));
       const current = result.phases.find(p => p.status === 'running');
       const hints={media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…'};
       progress(current ? (hints[current.id]||current.label+'…') : '');
     },
+  }).catch(error=>{
+    // 最后一笔落盘失败也要解锁本次任务，允许用户腾出空间后重试。
+    if(recoverInterrupted(state.generation) && !window.isDestroyed())
+      window.webContents.send('generation:progress',publicGeneration(state.generation));
+    throw error;
   });
   return publicGeneration(result);
 }), {label:'生成字幕与伴奏'});
@@ -617,6 +663,7 @@ async function accessResult(directory) { await stat(path.join(directory, 'result
  * 窗口有未保存修改或正在跑长任务时拒绝。完成后若当前打开的就是被改的项目，从磁盘重载并通知界面。
  */
 async function runAgentCommand(command, args, onProgress) {
+  let finishAgent;
   if (uiDirty) throw new Error('窗口里有未保存修改，请先保存再让 AI 操作');
   const labels = {
     'video.import': '检测素材', 'video.relocate': '重新定位 MV', 'instrumental.import': '导入伴奏',
@@ -628,10 +675,11 @@ async function runAgentCommand(command, args, onProgress) {
     if (agentBusy) throw new Error('正在' + agentBusy + '，请稍候');
     agentBusy = labels[command] || '执行 AI 命令';
     agentController = new AbortController();
+    agentFinished = new Promise(resolve => {finishAgent = resolve;});
   });
   const notify = status => { if (window && !window.isDestroyed()) window.webContents.send('agent:status', status); };
-  notify({active: true, command, message: 'AI 正在' + agentBusy});
   try {
+    notify({active: true, command, message: 'AI 正在' + agentBusy});
     await saving;
     const studio = new Studio({
       root, base,
@@ -663,6 +711,7 @@ async function runAgentCommand(command, args, onProgress) {
   } finally {
     agentBusy = null;
     agentController = null;
+    finishAgent();
     progress('');
     notify({active: false});
   }
@@ -680,6 +729,7 @@ handle('review:save', input => transaction(() => {
   // 保存校对只写 JSON。排版进行中也可以保存，随后再按新稿重算预览。
   if(blockingTask())throw new Error(busyMessage());
   state.review=validateReview(state,input);
+  delete state.recoveredFromBackup;
   state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
   return state.review;
 }));
@@ -696,6 +746,7 @@ handle('review:refine', input=>task(async signal=>{
   const startUs=Math.max(0,Number.isSafeInteger(previousEnd)?previousEnd:line.startUs-1_000_000);
   const endUs=Math.min(state.video.metadata.durationUs,Number.isSafeInteger(nextStart)?nextStart:line.endUs+1_000_000);
   if(startUs>=endUs||endUs-startUs>60_000_000)throw new Error('请先将本句大致时间调整到 60 秒以内，且不与邻句重叠');
+  await requireAsrModel({root,signal,model:generation.options.model});
   const directory=path.join(storage,'refinements',randomUUID());await mkdir(directory,{recursive:true});
   let audio=path.join(storage,'generations',generation.id,'stems/vocals.wav');
   if(!generation.artifacts.some(a=>a.name==='vocals.wav')) {
@@ -738,13 +789,13 @@ handle('review:media', async input => {
 handle('review:export', input => task(async signal => {
   requireExportable(state,input);
   const suggested=(state.projectName||state.title||'seiko').replace(/[\\/:*?"<>|]/g,' ').trim()||'seiko';
-  const selected=await dialog.showSaveDialog(window,{defaultPath:path.join(app.getPath('downloads'),`${suggested}-字幕.mp4`),filters:[{name:'字幕视频',extensions:['mp4']}]});
-  if(selected.canceled||!selected.filePath)return null;
-  const destination=selected.filePath.toLowerCase().endsWith('.mp4')?selected.filePath:selected.filePath+'.mp4';
+  const destination=await chooseExportPath(dialog,window,path.join(app.getPath('downloads'),`${suggested}-字幕.mp4`),
+    'video',[{name:'字幕视频',extensions:['mp4']}],signal);
+  if(!destination)return null;
   signal.throwIfAborted();
   const frozen=await freezeSnapshot();
   progress('正在检查字幕布局，随后开始渲染成片…');
-  await runPython('export_review.py',[frozen.snapshotPath,destination,'--replace'],signal);
+  await runPython('export_review.py',[frozen.snapshotPath,destination],signal);
   const record={generationId:frozen.generation.id,revision:frozen.review.revision,path:destination};
   await transaction(()=>{state.exportRecord=record;});
   shell.showItemInFolder(destination);
@@ -756,26 +807,22 @@ handle('review:export-sidecar', input => task(async signal => {
   if(!['ass','srt','instrumental'].includes(kind))throw new Error('请选择要导出的字幕或伴奏');
   const suggested=(state.projectName||state.title||'seiko').replace(/[\\/:*?"<>|]/g,' ').trim()||'seiko';
   const filters={ass:[{name:'ASS 字幕',extensions:['ass']}],srt:[{name:'SRT 字幕',extensions:['srt']}],instrumental:[{name:'伴奏音频',extensions:['wav']}]}[kind];
-  const selected=await dialog.showSaveDialog(window,{defaultPath:path.join(app.getPath('downloads'),`${suggested}.${kind==='instrumental'?'wav':kind}`),filters});
-  if(selected.canceled||!selected.filePath)return null;
+  const destination=await chooseExportPath(dialog,window,path.join(app.getPath('downloads'),`${suggested}.${filters[0].extensions[0]}`),kind,filters,signal);
+  if(!destination)return null;
   if(kind==='srt'){
-    await writeFile(selected.filePath, reviewToSrt(state.review), 'utf8');
-    shell.showItemInFolder(selected.filePath);
-    return {kind, name:path.basename(selected.filePath)};
-  }
-  if(kind==='instrumental'){
+    await saveSidecar(destination,{text:reviewToSrt(state.review)},signal);
+  }else if(kind==='instrumental'){
     const file=path.join(storage,'generations',state.generation.id,'stems/instrumental.wav');
     try{await stat(file);}catch{throw new Error('当前任务没有伴奏，请先生成或导入伴奏');}
-    await copyFile(file, selected.filePath);
-    shell.showItemInFolder(selected.filePath);
-    return {kind, name:path.basename(selected.filePath)};
+    await saveSidecar(destination,{file},signal);
+  }else{
+    const frozen=await freezeSnapshot();
+    const layoutPath=path.join(frozen.directory,'sidecar.layout.json');
+    await runPython('export_review.py',[frozen.snapshotPath, path.join(frozen.directory,'sidecar.mp4'), '--check-only', '--layout-out', layoutPath], signal);
+    await saveSidecar(destination,{file:path.join(frozen.directory,'sidecar.layout.ass')},signal);
   }
-  const frozen=await freezeSnapshot();
-  const layoutPath=path.join(frozen.directory,'sidecar.layout.json');
-  await runPython('export_review.py',[frozen.snapshotPath, path.join(frozen.directory,'sidecar.mp4'), '--check-only', '--layout-out', layoutPath], signal);
-  await copyFile(layoutPath.replace(/\.json$/, '.ass'), selected.filePath);
-  shell.showItemInFolder(selected.filePath);
-  return {kind, name:path.basename(selected.filePath)};
+  shell.showItemInFolder(destination);
+  return {kind, name:path.basename(destination)};
 }), {label:'导出字幕或伴奏'});
 handle('review:reveal-export', () => {
   if(!state.exportRecord)throw new Error('尚未导出视频');
@@ -845,34 +892,11 @@ handle('lyrics:fetch',input=>task(async signal=>{
 handle('library:batch-generate', input => task(async signal => {
   await saving;
   await checkLibrary(config.root);
-  const options=generationOptions(input?.options||{align:true,audio:'separate',model:'mlx-community/whisper-large-v3-turbo'});
-  const songs=await listSongs(config.root);
-  const previous={storage, state:structuredClone(state)};
-  const summary=[];
-  try{
-    for(const [index,item] of songs.entries()){
-      signal.throwIfAborted();
-      if(item.broken)continue;
-      progress(`正在批量生成 ${item.name}（${index+1} / ${songs.length}）`, index/Math.max(1,songs.length));
-      const folder=await projectFolder(config.root,item.id);
-      const song=await readSong(config.root,item.id);
-      if(!song.video?.metadata?.audioCodec || !song.text?.trim()){summary.push({id:item.id,name:item.name,status:'skipped',reason:'缺少已检测视频或歌词'});continue;}
-      if(sameGenerationInput(song.generation,song.video,song.text) && song.generation?.status!=='failed'){summary.push({id:item.id,name:item.name,status:'skipped',reason:'已有当前生成结果'});continue;}
-      if(!existsSync(song.video.path)){summary.push({id:item.id,name:item.name,status:'failed',reason:'视频文件不存在，请先重新定位'});continue;}
-      storage=folder;
-      state={...song,profiles:config.profiles};
-      const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
-      const result=await generateArtifacts({root, storage, video:structuredClone(state.video), text:state.text, options, signal, runPython: (script,args,sig,opts)=>executePython(root,script,args,sig||signal,opts), importedCues,
-        importedInstrumental:state.importedInstrumental,
-        publish: async result => { state.generation=result; await persist(); },
-      });
-      summary.push({id:item.id,name:item.name,status:result.status,reason:result.error||null});
-    }
-  } finally {
-    storage=previous.storage;
-    state=previous.state.projectId ? {...await readSong(config.root, previous.state.projectId), profiles:config.profiles} : previous.state;
-  }
-  return {summary, generated:summary.filter(item=>item.status==='needs-review'||item.status==='partial').length};
+  return generateBatch({
+    root, libraryRoot: config.root, songs: await listSongs(config.root),
+    options: generationOptions(input.options), signal, progress, runPython,
+    checkModels: createGenerationPreflight({root, signal}),
+  });
 }), {label:'批量生成'});
 
 // —— IPC：model:generate ——
@@ -897,6 +921,10 @@ handle('audio:transcribe', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id) throw new Error('请先导入视频');
   const video = {...state.video};
   const baseText = cleanText(input.text);
+  if (input.profileId === 'local') {
+    if (!isAsrModel(input.localModel)) throw new Error('未知本地模型');
+    await requireAsrModel({root,signal,model:input.localModel});
+  }
   const job = path.join(storage, 'jobs', randomUUID());
   await mkdir(job, {recursive: true});
   progress('正在从视频提取音频…');
@@ -904,7 +932,6 @@ handle('audio:transcribe', input => task(async signal => {
   const audio = path.join(job, 'prepared/audio.wav');
   if (signal.aborted) throw new Error('任务已取消');
   if (input.profileId === 'local') {
-    if (!isAsrModel(input.localModel)) throw new Error('未知本地模型');
     const localModel = canonicalAsrModel(input.localModel);
     progress('本地模型正在识别日语演唱…');
     await runPython('transcribe_local.py', [audio, path.join(job, 'asr'), '--model', localModel]);
@@ -933,9 +960,9 @@ handle('job:cancel', () => { active?.controller.abort(); agentController?.abort(
 handle('lyrics:export', async input => {
   const text = cleanText(input.text);
   if (!lyricLines(text).length) throw new Error('请先输入歌词');
-  const result = await dialog.showSaveDialog(window, {defaultPath: 'lyrics.txt', filters: [{name: '歌词文本', extensions: ['txt']}]});
-  if (result.canceled) return false;
-  await writeFile(result.filePath, text, 'utf8'); return true;
+  const destination=await chooseExportPath(dialog,window,'lyrics.txt','txt',[{name:'歌词文本',extensions:['txt']}]);
+  if(!destination)return false;
+  await saveSidecar(destination,{text}); return true;
 });
 controlServer = await startControlServer({
   base,
@@ -958,14 +985,14 @@ app.on('before-quit', event => {
   const job = active;
   job?.controller.abort();
   agentController?.abort();
-  const done = job ? job.finished : Promise.resolve();
+  const done = Promise.all([job?.finished, agentFinished, saving]);
   done.then(() => { stoppingForQuit = false; app.quit(); });
 });
 window.on('closed', async () => {
   const job = active;
   job?.controller.abort();
   agentController?.abort();
-  if (job) await job.finished;
+  await Promise.all([job?.finished, agentFinished, saving]);
   await controlServer?.close();
   app.quit();
 });

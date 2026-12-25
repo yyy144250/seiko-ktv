@@ -8,6 +8,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { generateArtifacts, generationOptions, publicGeneration, sameGenerationInput } from '../electron/generation.mjs';
+import { createGenerationPreflight, requireAsrModel } from '../electron/generation-preflight.mjs';
+import { DEFAULT_ASR_MODEL, SEPARATOR_MODEL } from '../shared/models.mjs';
 
 async function fixture() {
   const storage = await mkdtemp(path.join(os.tmpdir(), 'seiko-generation-'));
@@ -80,18 +82,80 @@ test('imported cue times bypass alignment without dropping repeated occurrences'
   assert.equal(result.phases[3].status,'needs-review');assert.equal(result.lines[1].timing.startUs,2000000);
 });
 // 只改歌词时，校验通过的人声分离音轨可以复用；音轨损坏后必须重新计算，不能继续复用。
-test('correcting lyrics reuses verified stems, while corrupt stems force recomputation',async()=>{
+test('correcting lyrics reuses verified stems, while corrupt stems force recomputation',async t=>{
   const input=await fixture();input.options.audio='separate';
   const model='UVR-MDX-NET-Inst_HQ_3.onnx',hash=value=>createHash('sha256').update(value).digest('hex');
-  await mkdir(path.join(input.root,'.local/models/separator'),{recursive:true});await writeFile(path.join(input.root,'.local/models/separator',model),'model');
+  t.mock.method(input,'publish',async()=>{});
+  const original=process.env.KANA_MODEL_DIR;
+  process.env.KANA_MODEL_DIR=path.join(input.root,'.local/models');
+  t.after(()=>{if(original===undefined)delete process.env.KANA_MODEL_DIR;else process.env.KANA_MODEL_DIR=original;});
   const previous=path.join(input.storage,'generations/previous');await mkdir(path.join(previous,'stems'),{recursive:true});
   const assets=[];for(const name of ['instrumental.wav','vocals.wav']){await writeFile(path.join(previous,'stems',name),'audio');assets.push({file:name,sha256:hash('audio'),samples:240000,sampleRate:48000,channels:2});}
   await writeFile(path.join(previous,'stems/report.json'),JSON.stringify({model,modelFiles:{[model]:hash('model')},artifacts:assets}));
   await writeFile(path.join(previous,'result.json'),JSON.stringify({id:'previous',videoSha256:input.video.metadata.sha256,phases:[{id:'separation',status:'succeeded'}]}));
+  const check=createGenerationPreflight({...input,run:async()=>JSON.stringify({models:[]})});
+  const cached=await check(input);
+  assert.equal(cached.reuseStems,true);
+  assert.deepEqual(cached.missing,[]);
+  assert.equal(input.publish.mock.calls.length,0);
   const result=await generateArtifacts({...input,text:'明日は晴れ',runPython:readings});assert.equal(result.reusedSeparationFrom,'previous');assert.equal(result.artifacts.length,2);
+  const modelFile=path.join(process.env.KANA_MODEL_DIR,'separator',model);
+  await mkdir(path.dirname(modelFile),{recursive:true});await writeFile(modelFile,'different model');
+  assert.equal((await check(input)).reuseStems,false);
+  await writeFile(modelFile,'model');
+  assert.equal((await check(input)).reuseStems,true);
   await writeFile(path.join(previous,'stems/vocals.wav'),'corrupt');
   await writeFile(path.join(result.directory,'stems/vocals.wav'),'corrupt');
+  assert.equal((await check(input)).missing[0].id,model);
   let prepared=false;
   const failed=await generateArtifacts({...input,runPython:async(script,args)=>{if(script==='generate_readings.py')return readings(script,args);prepared=true;throw new Error('recompute reached');}});
   assert.equal(prepared,true);assert.equal(failed.reusedSeparationFrom,undefined);
+});
+
+test('preflight requests only selected models, accepts legacy IDs and refreshes after installation',async()=>{
+  const input=await fixture();
+  let calls=0;
+  let installed=false;
+  const run=async(root,script,args,signal)=>{
+    calls++;
+    assert.equal(root,input.root);
+    assert.equal(script,'manage_models.py');
+    assert.deepEqual(args,['list']);
+    assert.equal(signal,input.signal);
+    return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed},{id:'whisper-large-v3',installed:true}]});
+  };
+  const check=createGenerationPreflight({...input,run});
+  assert.deepEqual((await check(input)).required,[]);
+  input.options.align=true;
+  const timed=await check({...input,importedCues:[{startUs:0,endUs:1}]});
+  assert.equal(timed.useImportedTiming,true);
+  assert.deepEqual(timed.required,[]);
+  assert.equal(calls,0);
+  input.options.audio='separate';
+  assert.deepEqual((await check(input)).missing.map(m=>m.id),[SEPARATOR_MODEL,DEFAULT_ASR_MODEL]);
+  input.options.model='Systran/faster-whisper-large-v3';
+  assert.deepEqual((await check(input)).missing.map(m=>m.id),[SEPARATOR_MODEL]);
+  assert.equal(calls,1);
+  await assert.rejects(requireAsrModel({...input,model:DEFAULT_ASR_MODEL,run}),/large-v3-turbo/);
+  installed=true;
+  await requireAsrModel({...input,model:DEFAULT_ASR_MODEL,run});
+  assert.equal(calls,3);
+});
+
+test('preflight validates an imported track offline and respects cancellation',async()=>{
+  const input=await fixture();
+  const controller=new AbortController();
+  const check=createGenerationPreflight({...input,signal:controller.signal,run:()=>assert.fail('no models required')});
+  input.options.audio='imported';
+  await assert.rejects(check(input),/导入自备伴奏/);
+  input.importedInstrumental={path:path.join(input.storage,'instrumental.wav'),durationUs:5000000};
+  await assert.rejects(check(input),/重新导入/);
+  await writeFile(input.importedInstrumental.path,'fixture');
+  assert.deepEqual((await check(input)).required,[]);
+  input.importedInstrumental.sha256='0'.repeat(64);
+  await assert.rejects(check(input),/文件已变化/);
+  input.importedInstrumental.durationUs+=51000;
+  await assert.rejects(check(input),/时长不一致/);
+  controller.abort();
+  await assert.rejects(check(input),{name:'AbortError'});
 });

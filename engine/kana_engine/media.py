@@ -183,7 +183,30 @@ def normalized_audio(source, target, timeline, audio_index):
     run([executable("ffmpeg"), "-v", "error", "-nostdin", "-n", "-copyts", "-i", str(source), "-map", f"0:{audio_index}", "-af", filters, "-ac", "2", "-c:a", "pcm_s16le", str(target)])
 
 
-def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, fill_words=None, overlays=None, replace=False):
+def _publish_export(outputs):
+    """排他创建输出。若后一个文件发布失败，只撤销本次仍指向暂存文件的链接。"""
+    published = []
+    try:
+        for staged, final in outputs:
+            # Windows 刷盘需要可写句柄。
+            with staged.open("r+b") as stream:
+                os.fsync(stream.fileno())
+            try:
+                os.link(staged, final)
+            except FileExistsError as exc:
+                raise EngineError("OUTPUT_EXISTS", f"Choose an unused filename: {final.name}") from exc
+            published.append((staged, final))
+    except (OSError, EngineError):
+        for staged, final in reversed(published):
+            try:
+                if os.path.samestat(staged.stat(), final.lstat()):
+                    final.unlink()
+            except FileNotFoundError:
+                pass
+        raise
+
+
+def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, fill_words=None, overlays=None):
     """把已校验工程烧录成 MP4，并原子发布同名 `.ass` 与 `.layout.json`。
 
     输入：
@@ -192,18 +215,21 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
     - encoder：`"libx264"` 或 `"h264_videotoolbox"`。
     - vocal_starts：可选，`lineId -> 开唱微秒`。传入后字幕按卡拉 OK 填色；
       不传则整句静态显示。
-    - replace：`False` 时目标或 sidecar 已存在则失败；`True` 时用暂存文件
-      替换，失败不会先删掉旧导出。
+    - 视频、ASS 或排版文件任一已存在时拒绝导出。
     输出：字典 `{"video", "durationUs", "encoder", "projectRevision"}`。
     `durationUs` 为微秒。
     失败：扩展名不是 `.mp4`、输出已存在、输出会覆盖输入、时间轴与重新探测
     不一致、无音轨、外部音频不是单轨、输出轨或时长校验失败时抛
     `EngineError`。发布阶段的 `OSError` 会回滚已链接文件后原样抛出。
     """
-    project_path, destination = Path(project_path), Path(destination).resolve()
+    project_path, destination = Path(project_path), Path(destination)
+    # 只解析目录，末级符号链接（包括断链）也算已存在，不能跟随链接导出。
+    destination = destination.parent.resolve() / destination.name
     sidecars = [destination.with_suffix(".ass"), destination.with_suffix(".layout.json")]
     if destination.suffix.lower() != ".mp4": raise EngineError("INPUT_INVALID", "Output must have .mp4 extension")
-    if not replace and any(p.exists() or p.is_symlink() for p in [destination, *sidecars]): raise EngineError("OUTPUT_EXISTS", "Choose an unused video and sidecar filename")
+    for target in [destination, *sidecars]:
+        if target.is_symlink() or target.exists():
+            raise EngineError("OUTPUT_EXISTS", f"Choose an unused filename: {target.name}")
     project = json.loads(project_path.read_text(encoding="utf-8"))
     layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts, fill_words=fill_words, overlays=overlays)
     assets = {a["id"]: a for a in project["assets"]}
@@ -264,26 +290,6 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
             raise EngineError("OUTPUT_INVALID", "Output duration differs from project")
         # 完整解码一遍，确认输出可播放，而不是只看容器头。
         run([executable("ffmpeg"), "-v", "error", "-xerror", "-i", str(temporary), "-f", "null", "-"])
-        # Publish the MP4 last. Hardlinks are atomic and never clobber a path
-        # that appeared after preflight. Desktop replace uses a staged file so a
-        # failed publish does not delete the previous export first.
-        # 原子发布：先 sidecar 后 MP4。硬链接在目标已存在时失败，因此不会覆盖
-        # 预检之后新出现的路径。replace 模式先链到 `.name.seiko-new` 再
-        # os.replace，失败时旧导出仍在。
-        published = []
-        try:
-            for source_file, final in [(tmp/"subtitles.ass", sidecars[0]), (tmp/"layout.json", sidecars[1]), (temporary, destination)]:
-                with source_file.open("rb") as stream: os.fsync(stream.fileno())
-                if replace and (final.exists() or final.is_symlink()):
-                    staged = final.with_name("." + final.name + ".seiko-new")
-                    if staged.exists() or staged.is_symlink(): staged.unlink()
-                    os.link(source_file, staged)
-                    os.replace(staged, final)
-                else:
-                    os.link(source_file, final)
-                published.append((source_file, final))
-        except OSError:
-            for source_file, final in reversed(published):
-                if final.exists() and os.path.samefile(source_file, final): final.unlink()
-            raise
+        # MP4 最后发布，编码期间新出现的任何同名文件也不会被覆盖。
+        _publish_export([(tmp/"subtitles.ass", sidecars[0]), (tmp/"layout.json", sidecars[1]), (temporary, destination)])
     return {"video": str(destination), "durationUs": media["durationUs"], "encoder": encoder, "projectRevision": project["revision"]}

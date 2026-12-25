@@ -158,14 +158,64 @@ def test_missing_time_and_duplicate_ids(project):
     with pytest.raises(EngineError,match="Duplicate"): validate(project)
 
 
-# 导出失败时不能覆盖旁边已有的字幕文件，也不能留下半成品视频。
-def test_failed_export_cannot_clobber_sidecars(project,tmp_path):
+# 导出失败时不能覆盖原来的任何一个文件，也不能留下半成品。
+@pytest.mark.parametrize("filename", ["final.ass", "final.layout.json", "final.mp4"])
+def test_failed_export_cannot_clobber_sidecars(project,tmp_path,filename):
     from kana_engine.media import export_video
     path=tmp_path/"project.json";path.write_text(json.dumps(project))
-    sidecar=tmp_path/"final.ass";sidecar.write_text("existing user's subtitle")
+    sidecar=tmp_path/filename;sidecar.write_text("existing file")
     with pytest.raises(EngineError,match="unused"):export_video(path,tmp_path/"final.mp4")
-    assert sidecar.read_text()=="existing user's subtitle"
-    assert not (tmp_path/"final.mp4").exists()
+    assert sidecar.read_text()=="existing file"
+    assert set(tmp_path.iterdir()) == {path, sidecar}
+
+
+def test_export_rejects_dangling_output_link(tmp_path):
+    from kana_engine.media import export_video
+    video = tmp_path/"final.mp4"
+    video.symlink_to(tmp_path/"missing.mp4")
+    with pytest.raises(EngineError) as error:
+        export_video(tmp_path/"project.json", video)
+    assert error.value.code == "OUTPUT_EXISTS"
+    assert video.is_symlink() and not video.exists()
+
+
+def test_late_export_conflict_rolls_back_only_new_files(tmp_path):
+    from kana_engine.media import _publish_export
+    stage = tmp_path/"stage"
+    stage.mkdir()
+    outputs = [(stage/name, tmp_path/name) for name in ["song.ass", "song.layout.json", "song.mp4"]]
+    for staged, _ in outputs:
+        staged.write_text("new")
+    video = tmp_path/"song.mp4"
+    video.write_text("created while encoding")
+    with pytest.raises(EngineError) as error:
+        _publish_export(outputs)
+    assert error.value.code == "OUTPUT_EXISTS"
+    assert video.read_text() == "created while encoding"
+    assert set(tmp_path.iterdir()) == {stage, video}
+
+
+def test_publish_error_keeps_external_replacement(tmp_path, monkeypatch):
+    from kana_engine import media
+    staged = tmp_path/"stage"
+    staged.write_text("new")
+    ass = tmp_path/"song.ass"
+    layout = tmp_path/"song.layout.json"
+    video = tmp_path/"song.mp4"
+    link = media.os.link
+
+    def fail_last(source, target):
+        if target == video:
+            ass.unlink()
+            ass.write_text("manual replacement")
+            raise OSError("disk full")
+        link(source, target)
+
+    monkeypatch.setattr(media.os, "link", fail_last)
+    with pytest.raises(OSError, match="disk full"):
+        media._publish_export([(staged, ass), (staged, layout), (staged, video)])
+    assert ass.read_text() == "manual replacement"
+    assert not layout.exists() and not video.exists()
 
 
 # 探测视频时长时，进度回调必须从开始信息走到完成，且比例单调不减。

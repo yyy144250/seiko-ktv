@@ -24,6 +24,11 @@ export type LyricSearch={status:string;provider?:string;candidates?:{title:strin
 export type MediaMetadata = {durationUs: number; width: number; height: number; videoCodec: string; audioCodec: string | null; channels: number | null; sampleRate: number | null; byteSize: number; sha256: string};
 /** 生成选项：是否对齐演唱时间、成片音轨、对齐用的本地 ASR 模型 id。 */
 export type GenerationOptions = {align: boolean; audio: 'separate' | 'original' | 'imported'; model: string};
+type GenerationModel = {id: string; name: string};
+export type GenerationPreflight = {
+  required: GenerationModel[]; missing: GenerationModel[]; message: string;
+  reuseStems: boolean; useImportedTiming: boolean;
+};
 /** 校对/导出字幕样式。字号按 1080p 计。 */
 export type ReviewStyle = {fontFamily:string;fontSizePx:number;rubySizePx:number;textColor:string;rubyColor:string;outlineColor:string;sungColor:string;safeMarginYPx:number;position:'top'|'middle'|'bottom';frame?:string;frameWidth?:number;frameHeight?:number};
 /** 对齐器逐词时间，单位微秒。 */
@@ -35,7 +40,7 @@ export type GenerationPhase = {id: string; label: string; status: string; messag
 /** 生成结果中的一行：正文、注音区间、可选时间轴。`readings` 的 start/end 是 Unicode 码点下标。 */
 export type GeneratedLine = {id: string; surface: string; paragraphBreakBefore: boolean; readings?: {start: number; end: number; reading: string}[]; timing?: {startUs: number; endUs: number; valid: boolean; issues: string[]; words?: TimedWord[]}};
 /** 一次生成任务的快照。`textDigest` 用于判断歌词是否已与当前草稿不一致。 */
-export type Generation = {id: string; videoId: string; videoName: string; textDigest: string; status: string; options: GenerationOptions; phases: GenerationPhase[]; lines: GeneratedLine[]; artifacts: {name: string; relativePath: string}[]; error?: string};
+export type Generation = {previousId?:string;id: string; videoId: string; videoName: string; textDigest: string; status: string; options: GenerationOptions; phases: GenerationPhase[]; lines: GeneratedLine[]; artifacts: {name: string; relativePath: string}[]; error?: string};
 /**
  * 校对草稿中的一行。`startUs`/`endUs` 为演唱时间（微秒），未设置时为 `null`。
  * `pairWithNext` 控制左右双句布局；`confirmed` 表示人工已确认。
@@ -53,7 +58,7 @@ export type ExportRecord = {generationId:string;revision:number;name:string};
 /**
  * 当前项目工作区。`revision` 是草稿乐观锁；`candidates` 单独保存，不自动写入 `text`。
  */
-export type Workspace = {projectId?:string;projectName?:string;version: number; revision: number; title: string; text: string; source: string; video: {id: string; name: string; metadata?: MediaMetadata; missing?: boolean} | null; importedInstrumental?: {name:string;durationUs:number;sha256:string}|null; profiles: Profile[]; candidates: Candidate[]; generation?: Generation | null; review?:Review;exportRecord?:ExportRecord|null;importedSubtitles?:{format:string;warning:string}|null};
+export type Workspace = {recoveredFromBackup?:boolean;projectId?:string;projectName?:string;version: number; revision: number; title: string; text: string; source: string; video: {id: string; name: string; metadata?: MediaMetadata; missing?: boolean} | null; importedInstrumental?: {name:string;durationUs:number;sha256:string}|null; profiles: Profile[]; candidates: Candidate[]; generation?: Generation | null; review?:Review;exportRecord?:ExportRecord|null;importedSubtitles?:{format:string;warning:string}|null};
 /** preload 调用的统一结果包装。 */
 type Result<T> = {ok: true; value: T} | {ok: false; error: string};
 /** 模型配置表单。`apiKey` 只在提交时出现；编辑时留空表示保留原密钥。 */
@@ -68,6 +73,8 @@ export interface KanaAPI {
   library():Promise<Result<{root:string;items:SongCard[];folders:SongFolder[]}>>;
   project(value:{action:LibraryAction;id?:string;name?:string;folder?:string|null}):Promise<Result<void>>;
   load(): Promise<Result<Workspace>>;
+  acknowledgeRecovery(value:{projectId:string}): Promise<Result<boolean>>;
+  restoreGeneration(value:{projectId:string;generationId:string}): Promise<Result<Workspace>>;
   saveDraft(value: {revision: number; text: string; title: string; source: string}): Promise<Result<Workspace>>;
   importText(): Promise<Result<string | null>>;
   importSubtitles():Promise<Result<Workspace|null>>;
@@ -75,7 +82,7 @@ export interface KanaAPI {
   installModel(value:{id:string}):Promise<Result<LocalModels>>;
   searchLyrics(value:{title:string;artist?:string;source?:'utaten'|'jlyric'}):Promise<Result<LyricSearch>>;
   fetchLyrics(value:{url:string;text:string}):Promise<Result<Candidate>>;
-  batchGenerate(value:{options:GenerationOptions}):Promise<Result<{generated:number;summary:{id:string;name:string;status:string;reason:string|null}[]}>>;
+  batchGenerate(value:{options:GenerationOptions}):Promise<Result<BatchReport>>;
   testProfile(value:{id:string}):Promise<Result<{message:string}>>;
   cacheInfo():Promise<Result<{bytes:number}>>;
   clearCache():Promise<Result<{bytes:number;cleared:boolean}>>;
@@ -84,6 +91,7 @@ export interface KanaAPI {
   inspectVideo(): Promise<Result<Workspace['video']>>;
   relocateVideo(): Promise<Result<Workspace>>;
   importInstrumental(): Promise<Result<Workspace>>;
+  checkGeneration(value: {videoId: string; revision: number; options: GenerationOptions}): Promise<Result<GenerationPreflight>>;
   startGeneration(value: {videoId: string; revision: number; text: string; options: GenerationOptions}): Promise<Result<Generation>>;
   revealGeneration(value: {id: string}): Promise<Result<boolean>>;
   openReview(value:{generationId:string}):Promise<Result<Review>>;
@@ -116,9 +124,10 @@ export async function unwrap<T>(promise: Promise<Result<T>>) {
   return result.value;
 }
 
+export type BatchReport={generated:number;summary:{id:string;name:string;status:string;reason:string|null}[]};
 /** 项目库操作名，对应 `api.project({action})`。 */
 export type LibraryAction='new'|'open'|'rename'|'copy'|'trash'|'choose'|'default'|'reveal'|'newFolder'|'renameFolder'|'trashFolder'|'move';
 /** 项目库中的文件夹卡片。 */
 export type SongFolder={name:string;count:number;edited:number};
 /** 项目库中的歌曲卡片。`broken` 表示工作区损坏，禁止打开。 */
-export type SongCard={id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean;folder?:string|null};
+export type SongCard={recoveredFromBackup?:boolean;id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean;folder?:string|null};

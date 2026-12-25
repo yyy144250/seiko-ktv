@@ -50,32 +50,37 @@ export function sameGenerationInput(result, video, text) {
  * 流式计算文件 SHA-256，避免把整段 wav/视频读进内存。
  * 输入：file 路径。输出：hex 摘要。
  */
-export async function hashFile(file) {
+export async function hashFile(file, signal) {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  for await (const chunk of createReadStream(file,{signal})) hash.update(chunk);
   return hash.digest('hex');
 }
 
 /**
  * 校验某次分离产物是否仍可用。
  * 输入：stems 目录、当前 video、当前分离模型文件的哈希。
- * 失败抛错，由 reuseStems 捕获后尝试下一个历史任务。
+ * 失败抛错，由 findVerifiedStems 捕获后尝试下一个历史任务。
  * 时长允许 50ms 误差：采样点数换算与容器时长可能有微小差别。
  */
-async function verifiedStems(directory, video, modelHash) {
+async function verifiedStems(directory, video, modelHash, signal) {
   const report=JSON.parse(await readFile(path.join(directory,'report.json'),'utf8'));
-  if(report.model!==separatorModel || report.modelFiles?.[separatorModel]!==modelHash) throw new Error('模型版本不同');
+  const recordedHash=report.modelFiles?.[separatorModel];
+  if(report.model!==separatorModel || !/^[0-9a-f]{64}$/.test(recordedHash) ||
+      (modelHash!==null && recordedHash!==modelHash)) throw new Error('模型版本不同');
   for(const name of ['instrumental.wav','vocals.wav']) {
     const asset=report.artifacts.find(a=>a.file===name);
-    if(!asset || Math.abs(asset.samples/asset.sampleRate*1e6-video.metadata.durationUs)>50000 || !asset.channels || await hashFile(path.join(directory,name))!==asset.sha256) throw new Error('缓存校验失败');
+    if(!asset || !Number.isSafeInteger(asset.samples) || asset.samples<=0 ||
+        !Number.isSafeInteger(asset.sampleRate) || asset.sampleRate<=0 || !asset.channels ||
+        Math.abs(asset.samples/asset.sampleRate*1e6-video.metadata.durationUs)>50000 ||
+        await hashFile(path.join(directory,name),signal)!==asset.sha256) throw new Error('缓存校验失败');
   }
 }
 
 /**
  * 在同一项目的历史 generations 里寻找可复用的分离结果。
  *
- * 输入：storage 项目目录、本次 directory、video、signal、modelHash。
- * 输出：被复用的旧 generation id；找不到则 null。
+ * 预检和真正生成使用同一套校验。预检只读，不会创建生成目录。
+ * 若已卸载模型，允许使用原视频对应的完整缓存。存在本地模型时必须与记录的版本一致。
  *
  * 为什么这样找：
  * - 只复用同一 videoSha256 且 separation 成功的任务。
@@ -85,8 +90,12 @@ async function verifiedStems(directory, video, modelHash) {
  */
 // Reuse only verified outputs for the same source and model. Never use lyrics in
 // the separation key: correcting a line must not recompute a four-minute stem.
-async function reuseStems(storage, directory, video, signal, modelHash) {
-  const entries=await readdir(path.join(storage,'generations'),{withFileTypes:true});
+export async function findVerifiedStems({root, storage, video, signal, directory}) {
+  const entries=await readdir(path.join(storage,'generations'),{withFileTypes:true}).catch(error=>{
+    if(error.code==='ENOENT')return [];
+    throw error;
+  });
+  let modelHash;
   for(const entry of entries.reverse()) {
     signal.throwIfAborted();
     const previous=path.join(storage,'generations',entry.name);
@@ -94,14 +103,24 @@ async function reuseStems(storage, directory, video, signal, modelHash) {
     try {
       const result=JSON.parse(await readFile(path.join(previous,'result.json'),'utf8'));
       if(result.videoSha256!==video.metadata.sha256 || result.phases.find(p=>p.id==='separation')?.status!=='succeeded')continue;
-      const source=path.join(previous,'stems');await verifiedStems(source,video,modelHash);
-      const target=path.join(directory,'stems');await mkdir(target,{recursive:true});
-      for(const name of ['instrumental.wav','vocals.wav','report.json'])await copyFile(path.join(source,name),path.join(target,name));
-      return result.id;
+      if(modelHash===undefined){
+        const modelPath=path.join(process.env.KANA_MODEL_DIR || path.join(root,'.local/models'),'separator',separatorModel);
+        modelHash=await hashFile(modelPath,signal).catch(error=>{
+          if(error.code==='ENOENT')return null;
+          throw error;
+        });
+      }
+      const source=path.join(previous,'stems');await verifiedStems(source,video,modelHash,signal);
+      signal.throwIfAborted();
+      return {source,id:result.id};
     } catch(error) { if(signal.aborted)throw error; }
   }
   return null;
 }
+
+// 同一进程中落盘失败的任务也可能遗留 running，不能仅凭 PID 判定。
+const running = new Set();
+export const isGeneratingHere = id => running.has(id);
 
 /**
  * 跑完一次生成流水线。
@@ -127,7 +146,14 @@ async function reuseStems(storage, directory, video, signal, modelHash) {
  */
 // Orchestration owns status and never edits the user's accepted lyric draft.
 // Persist after each phase so completed work remains visible on partial failure.
-export async function generateArtifacts({root, storage, video, text, options, signal, runPython, publish, importedCues, importedInstrumental}) {
+export async function generateArtifacts(input) {
+  const id = randomUUID();
+  running.add(id);
+  try { return await generate(id, input); }
+  finally { running.delete(id); }
+}
+
+async function generate(id, {previousId, root, storage, video, text, options, signal, runPython, publish, importedCues, importedInstrumental}) {
   options = generationOptions(options);
   text = cleanText(text);
   const lines = lyricLines(text);
@@ -139,9 +165,9 @@ export async function generateArtifacts({root, storage, video, text, options, si
     if (Math.abs((importedInstrumental.durationUs || 0) - video.metadata.durationUs) > 50000)
       throw new Error('导入伴奏与视频时长不一致，请使用与这支 MV 等长的伴奏');
   }
-  const id = randomUUID(), directory = path.join(storage, 'generations', id);
+  const directory = path.join(storage, 'generations', id);
   await mkdir(directory, {recursive: true});
-  const result = {id, videoId: video.id, videoName: video.name, videoSha256: video.metadata.sha256,
+  const result = {id, previousId, ownerPid: process.pid, videoId: video.id, videoName: video.name, videoSha256: video.metadata.sha256,
     textDigest: textDigest(text), options, status: 'running', createdAt: new Date().toISOString(),
     directory, lines, phases: [
       {id: 'media', label: '检查素材', status: 'pending'},
@@ -176,7 +202,7 @@ export async function generateArtifacts({root, storage, video, text, options, si
   try {
     await commit();
     await phase(0, async () => {
-      if (await hashFile(video.path) !== video.metadata.sha256) throw new Error('视频文件已变化，请返回素材步骤重新检测');
+      if (await hashFile(video.path,signal) !== video.metadata.sha256) throw new Error('视频文件已变化，请返回素材步骤重新检测');
       await writeFile(path.join(directory, 'lyrics.json'), JSON.stringify(lines, null, 2));
     });
     await phase(1, async () => {
@@ -189,12 +215,14 @@ export async function generateArtifacts({root, storage, video, text, options, si
     let analysisAudio;
     await phase(2, async () => {
       if(options.audio==='separate') {
-        const modelPath=path.join(process.env.KANA_MODEL_DIR || path.join(root,'.local/models'),'separator',separatorModel);
-        try {
-          const reused=await reuseStems(storage,directory,video,signal,await hashFile(modelPath));
-          if(reused){result.phases[2].message='已校验并复用现有伴奏与人声';result.reusedSeparationFrom=reused;
-            result.artifacts=['instrumental.wav','vocals.wav'].map(file=>({name:file,relativePath:`stems/${file}`}));analysisAudio=path.join(directory,'stems/vocals.wav');return;}
-        } catch(error) {if(signal.aborted)throw error;}
+        const reused=await findVerifiedStems({root,storage,directory,video,signal});
+        if(reused) {
+          const target=path.join(directory,'stems');
+          await mkdir(target,{recursive:true});
+          for(const name of ['instrumental.wav','vocals.wav','report.json'])await copyFile(path.join(reused.source,name),path.join(target,name));
+          result.phases[2].message='已校验并复用现有伴奏与人声';result.reusedSeparationFrom=reused.id;
+          result.artifacts=['instrumental.wav','vocals.wav'].map(file=>({name:file,relativePath:`stems/${file}`}));analysisAudio=path.join(target,'vocals.wav');return;
+        }
       }
       await runPython('prepare_audio.py', [video.path, prepared], signal);
       analysisAudio = path.join(prepared, 'audio.wav');
@@ -260,13 +288,15 @@ export async function generateArtifacts({root, storage, video, text, options, si
     });
     signal.throwIfAborted();
     // 长任务期间用户可能替换了磁盘上的视频文件，结束前再对一次哈希。
-    if (await hashFile(video.path) !== video.metadata.sha256) throw new Error('视频在处理期间已变化，请重新检测素材');
+    if (await hashFile(video.path,signal) !== video.metadata.sha256) throw new Error('视频在处理期间已变化，请重新检测素材');
+    signal.throwIfAborted();
     result.status = result.phases.some(p => p.status === 'failed') ? 'partial' : 'needs-review';
   } catch (error) {
     result.status = signal.aborted ? 'cancelled' : 'failed';
     result.error = signal.aborted ? '任务已取消，已完成的阶段已保留' : error.message;
   }
   for (const phase of result.phases) if (phase.status === 'pending' || phase.status === 'running') phase.status = signal.aborted ? 'cancelled' : 'skipped';
+  delete result.ownerPid;
   result.finishedAt = new Date().toISOString();
   await commit();
   return result;
@@ -279,6 +309,6 @@ export async function generateArtifacts({root, storage, video, text, options, si
  */
 export function publicGeneration(result) {
   if (!result) return null;
-  const {directory, ...view} = result;
+  const {directory, ownerPid, ...view} = result;
   return view;
 }

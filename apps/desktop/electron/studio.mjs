@@ -17,6 +17,8 @@ import {copyFile, mkdir, readFile, stat, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {cleanText, lyricLines, textDigest} from './domain.mjs';
+import {createGenerationPreflight} from './generation-preflight.mjs';
+import {previousGenerationId} from './recovery.mjs';
 import {generateArtifacts, generationOptions, hashFile, publicGeneration} from './generation.mjs';
 import {initialize, checkLibrary, projectFolder, createSong, blank, readSong, saveSong, listSongs, listFolders, collectionOf} from './library.mjs';
 import {attachVideos, songTitle} from './projects.mjs';
@@ -25,6 +27,7 @@ import {openReview, validateReview, requireExportable, requireCurrentGeneration,
 import {applyNativeRuntime} from './runtime.mjs';
 import {parseSubtitles} from './subtitle-import.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
+import {checkExportPaths, saveSidecar} from './export-files.mjs';
 import {DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +49,7 @@ export function defaultBase(root = defaultRoot()) {
 export function publicSong(state, folder) {
   return {
     id: state.projectId,
+    recoveredFromBackup: state.recoveredFromBackup === true,
     name: state.projectName,
     folder: folder ?? null,
     revision: state.revision,
@@ -287,10 +291,18 @@ export class Studio {
     });
     const importedCues = state.importedSubtitles?.videoId === state.video.id && state.importedSubtitles.text === state.text
       ? state.importedSubtitles.cues : undefined;
-    if (state.review) state.reviewHistory = {...state.reviewHistory, [state.review.generationId]: state.review};
+    if (state.generation?.status === 'running') throw new Error('其他进程正在生成此项目，请等待完成');
     process.env.KANA_WORK_DIR = loaded.folder;
+    const {missing,message} = await createGenerationPreflight({root:this.root, signal})({
+      storage:loaded.folder, video:state.video, options:chosen, importedCues, importedInstrumental:state.importedInstrumental,
+    });
+    if (missing.length) throw new Error(message);
+    if (state.review) {
+      state.reviewHistory = {...state.reviewHistory, [state.review.generationId]: state.review};
+      state.review = null;
+    }
     const result = await generateArtifacts({
-      root: this.root,
+      previousId: previousGenerationId(state), root: this.root,
       storage: loaded.folder,
       video: structuredClone(state.video),
       text: state.text,
@@ -306,8 +318,6 @@ export class Studio {
         this.progress(current ? current.label + '…' : generation.status);
       },
     });
-    state.generation = result;
-    await this.save(loaded.folder, state);
     return publicGeneration(result);
   }
 
@@ -369,10 +379,11 @@ export class Studio {
       allowUnreviewed,
     });
     const dest = path.resolve(destination.toLowerCase().endsWith('.mp4') ? destination : destination + '.mp4');
+    await checkExportPaths(dest, 'video');
     const frozen = await this.freezeSnapshot(loaded.state, loaded.folder);
     this.progress('正在检查字幕布局，随后开始渲染成片…');
     process.env.KANA_WORK_DIR = loaded.folder;
-    await this.python('export_review.py', [frozen.snapshotPath, dest, '--replace'], signal);
+    await this.python('export_review.py', [frozen.snapshotPath, dest], signal);
     loaded.state.exportRecord = {generationId: frozen.generation.id, revision: frozen.review.revision, path: dest};
     await this.save(loaded.folder, loaded.state);
     return {generationId: frozen.generation.id, revision: frozen.review.revision, name: path.basename(dest), path: dest};
@@ -388,21 +399,22 @@ export class Studio {
       allowUnreviewed: true,
     });
     const dest = path.resolve(destination);
+    await checkExportPaths(dest, kind);
     if (kind === 'srt') {
-      await writeFile(dest, reviewToSrt(loaded.state.review), 'utf8');
+      await saveSidecar(dest, {text: reviewToSrt(loaded.state.review)}, signal);
       return {kind, name: path.basename(dest), path: dest};
     }
     if (kind === 'instrumental') {
       const file = path.join(loaded.folder, 'generations', loaded.state.generation.id, 'stems/instrumental.wav');
       try { await stat(file); } catch { throw new Error('当前任务没有伴奏，请先生成或导入伴奏'); }
-      await copyFile(file, dest);
+      await saveSidecar(dest, {file}, signal);
       return {kind, name: path.basename(dest), path: dest};
     }
     const frozen = await this.freezeSnapshot(loaded.state, loaded.folder);
     const layoutPath = path.join(frozen.directory, 'sidecar.layout.json');
     process.env.KANA_WORK_DIR = loaded.folder;
     await this.python('export_review.py', [frozen.snapshotPath, path.join(frozen.directory, 'sidecar.mp4'), '--check-only', '--layout-out', layoutPath], signal);
-    await copyFile(layoutPath.replace(/\.json$/, '.ass'), dest);
+    await saveSidecar(dest, {file: layoutPath.replace(/\.json$/, '.ass')}, signal);
     return {kind, name: path.basename(dest), path: dest};
   }
 }

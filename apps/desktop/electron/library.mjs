@@ -19,6 +19,7 @@ import path from 'node:path';
 import {loadWorkspace,writeWorkspace} from './workspace-files.mjs';
 import {sameGenerationInput} from './generation.mjs';
 import {cleanText} from './domain.mjs';
+import {recoverInterrupted} from './recovery.mjs';
 
 /** 库根标记文件。内容必须是 seiko-v1，用来区分「空文件夹」和「已有的 seiko 项目库」。 */
 const marker='.seiko-library';
@@ -139,15 +140,23 @@ export async function saveSong(folder,song){
  * 读取并校验一个项目。
  * 输入：库根、项目 id。输出：project state。
  * 为什么检查 projectId/version/candidates/generation.id：防止打开损坏或被替换的 JSON。
- * 若 loadWorkspace 从 backup 恢复，会立刻 saveSong 把主文件写回去。
+ * 只恢复同项目的有效备份。未知版本或文件身份不符时拒绝降级覆盖。
  */
 export async function readSong(root,id){
   const folder=await projectFolder(root,id);
-  const {state,recovered}=await loadWorkspace(folder,'project');
-  if(state.projectId!==id || state.version!==1 || !Array.isArray(state.candidates))throw new Error('项目文件格式不正确');
-  cleanText(state.text);
-  if(state.generation && !uuid.test(state.generation.id))throw new Error('生成记录编号无效');
-  if(recovered)await saveSong(folder,state);
+  const {state}=await loadWorkspace(folder,'project',{
+    validate(song) {
+      if (song?.version != null && song.version !== 1) throw new Error('不支持此项目版本');
+      if (song?.projectId != null && song.projectId !== id) throw new Error('项目编号不匹配');
+      if (song?.projectId !== id || song.version !== 1 || !Array.isArray(song.candidates)) return false;
+      if (song.generation && !uuid.test(song.generation.id)) return false;
+      try { cleanText(song.text); } catch { return false; }
+      return true;
+    },
+    onRestore(song) {song.recoveredFromBackup=true;},
+  });
+  // 列出项目也会经过这里。仅在内存中标记，避免扫描项目库时覆盖并发保存。
+  recoverInterrupted(state.generation);
   return state;
 }
 
@@ -275,7 +284,8 @@ async function songCard(root,id,folderName){
     const review=current&&song.review?.generationId===song.generation.id?song.review:null;
     const lines=review?.lines??[];
     const exported=review&&song.exportRecord?.revision===review.revision&&song.exportRecord.generationId===review.generationId;
-    const stage=exported?'已导出':lines.length?'校对中':current&&song.generation.lines?.length?'已生成':
+    const problem=current&&({partial:'部分失败',failed:'生成失败',cancelled:'已取消',interrupted:'已中断',running:'生成中'})[song.generation.status];
+    const stage=exported?'已导出':problem?problem:lines.length?'校对中':current&&song.generation.lines?.length?'已生成':
       song.text?'歌词已保存':song.video?'已导入':'待导入';
     const image=path.join(folder,'cover.jpg');
     let cover;
@@ -284,7 +294,7 @@ async function songCard(root,id,folderName){
       if(info.isFile()&&info.size<500000)cover='data:image/jpeg;base64,'+(await readFile(image)).toString('base64');
     }
     return {id,name:song.projectName,video:song.video?.name,edited,stage,cover,folder:folderName,
-      confirmed:lines.filter(l=>l.confirmed).length,total:lines.length};
+      confirmed:lines.filter(l=>l.confirmed).length,total:lines.length,recoveredFromBackup:song.recoveredFromBackup===true};
   }catch{return {id,name:'无法读取 · '+id.slice(0,8),stage:'请检查项目文件',edited:0,broken:true,folder:folderName};}
 }
 
@@ -318,14 +328,15 @@ export async function listSongs(root){
 // Build the library out of sight. The original v1 workspace remains untouched.
 export async function initialize(base){
   const root=path.join(base,'Projects');
-  if(await exists(path.join(base,'library.json'))){
-    const {state,recovered}=await loadWorkspace(base,'library');
-    if(recovered)await writeWorkspace(base,state,'library');
+  if(await exists(path.join(base,'library.json')) || await exists(path.join(base,'library.backup.json'))){
+    const {state}=await loadWorkspace(base,'library',{
+      validate: value => typeof value?.root==='string' && path.isAbsolute(value.root) && Array.isArray(value.profiles),
+    });
     return state;
   }
   let old;
-  if(await exists(path.join(base,'workspace.json'))){
-    old=(await loadWorkspace(base)).state;
+  if(await exists(path.join(base,'workspace.json')) || await exists(path.join(base,'workspace.backup.json'))){
+    old=(await loadWorkspace(base,'workspace',{readOnly:true})).state;
     if(old.version!==1||!Array.isArray(old.profiles)||!Array.isArray(old.candidates))throw new Error('旧工作区格式无法识别');
   }
   if(!await exists(root)){

@@ -2,7 +2,7 @@
 
 把本地日语 MV 做成带平假名注音的 KTV 视频。保留原画面，选择原声或伴奏，跟着逐渐变色的字幕练唱。
 
-[下载安装包](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.7.0) · [使用流程](#使用流程) · [校对和字幕](#校对和字幕) · [从源码运行](#从源码运行)
+[下载安装包](https://github.com/yyy144250/seiko-ktv/releases) · [使用流程](#使用流程) · [校对和字幕](#校对和字幕) · [从源码运行](#从源码运行)
 
 ![逐句校对界面，左侧预览双句字幕和渐进变色，右侧编辑歌词、读音与演唱时间](docs/screenshots/review.png)
 
@@ -10,15 +10,19 @@
 
 ## 下载
 
-当前版本是 **v0.7.0**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
+当前源码为 **[v0.8.0](docs/releases/v0.8.0.md)**。请在 [GitHub Releases](https://github.com/yyy144250/seiko-ktv/releases) 中选择对应版本和平台的安装包。
 
-- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.7.0)
-- [v0.7.0 说明](docs/releases/v0.7.0.md)
-- macOS DMG：`seiko-0.7.0-macos-arm64.dmg`
-- macOS ZIP：`seiko-0.7.0-macos-arm64.zip`
-- Windows ZIP：`seiko-0.7.0-windows-x64.zip`
+- macOS Apple Silicon 可选 DMG 或 ZIP。
+- Windows x64 请下载 ZIP，解压后运行 `seiko.exe`。
 
-这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的安装包仍可从 [v0.6.0](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.6.0) 下载。
+开发预览版的 macOS 应用使用 ad-hoc 签名，未经 Apple 公证。Windows 包未签名。升级前请备份项目库和外部素材。上一版见 [v0.7.0](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.7.0)。
+
+## v0.8.0 的使用变化
+
+- 生成前会检查所需模型。缺少模型时可前往设置安装，也可以改用原声或手动校时。导入匹配的时间轴并保留原声，无需安装对齐和分离模型。
+- 在项目库再次点击「批量生成未完成项目」可重试失败、取消和中断的任务。展开结果可以查看每首歌的失败或跳过原因。
+- 项目从备份恢复后，请先核对最近的修改。重新生成失败时，如果生成页显示「恢复上一版」，可找回之前的结果和校对稿。
+- 导出 MP4 会同时生成同名 ASS 和布局 JSON。任一文件重名时请另选名称。使用 v0.7.0 时建议导出到空文件夹，以免覆盖手工编辑的字幕。
 
 ## 使用流程
 
@@ -114,12 +118,12 @@ Windows 使用上面的 extras 安装；有 NVIDIA CUDA 时听写和对齐走 GP
 测试：
 
 ```sh
-cd apps/desktop && npm test
+(cd apps/desktop && npm test)
 .venv/bin/python -m pytest -q
 .venv/bin/python docs/contracts/validate.py
 ```
 
-打包步骤见 [发行文档](docs/engineering/release.md)。
+打包步骤见[发行文档](docs/engineering/release.md)。可用[本地评测工具](docs/engineering/accuracy.md)分别比较听写错误率和逐句时间误差。
 
 ## 仓库结构
 

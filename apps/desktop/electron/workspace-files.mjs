@@ -16,54 +16,59 @@ import {mkdir,readFile,writeFile,rename,readdir,stat,rm,lstat} from 'node:fs/pro
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 
-/**
- * 把 state 原子写入 storage/<name>.json。
- *
- * 输入：
- * - storage：目录，例如项目文件夹或应用数据根。
- * - state：可 JSON 序列化的对象。
- * - name：文件名前缀，默认 'workspace'；项目用 'project'，项目库索引用 'library'。
- *
- * 输出：无返回值；失败抛错。
- *
- * 为什么这样写：
- * - 若已有主文件且能 JSON.parse，先把它备份成 <name>.backup.json，再写新内容。
- *   备份同样走「临时文件 + rename」，避免备份写到一半。
- * - 主文件不存在（ENOENT）是首次写入，跳过备份；其它读错误直接抛出，避免把坏文件当不存在。
- * - 新内容写到 state-<uuid>.tmp 再 rename 成正式名，这就是 atomic save。
- */
-export async function writeWorkspace(storage,state,name='workspace') {
-  await mkdir(storage,{recursive:true});
-  const file=path.join(storage,`${name}.json`),temp=path.join(storage,`state-${randomUUID()}.tmp`);
+// 临时文件与正式文件放在同一目录。写入或刷新失败时，旧文件仍然可读。
+async function atomicWrite(file, bytes) {
+  const temp = path.join(path.dirname(file), 'state-' + randomUUID() + '.tmp');
   try {
-    const previous=await readFile(file);
-    JSON.parse(previous.toString());
-    const backup=path.join(storage,`${name}.backup.tmp`);
-    await writeFile(backup,previous,{mode:0o600});await rename(backup,path.join(storage,`${name}.backup.json`));
-  } catch(error){if(error.code!=='ENOENT')throw error;}
-  await writeFile(temp,JSON.stringify(state,null,2),{mode:0o600});await rename(temp,file);
+    await writeFile(temp, bytes, {mode: 0o600, flag: 'wx', flush: true});
+    await rename(temp, file);
+  } finally {
+    await rm(temp, {force:true}).catch(() => {});
+  }
 }
 
-/**
- * 读取 storage/<name>.json；主文件损坏时回退到备份。
- *
- * 输入：storage 目录；name 默认 'workspace'。
- * 输出：{state, recovered}。recovered 为 true 表示本次是从 backup 读出来的。
- *
- * 为什么这样检查：
- * - 主文件 ENOENT 表示从未写过，直接抛给调用方（initialize / readSong 各自处理）。
- * - 主文件存在但 JSON 坏了，才读 backup。
- * - 损坏的主文件改名为 <name>.corrupt-<uuid>.json 而不是覆盖，方便事后人工恢复。
- */
-export async function loadWorkspace(storage,name='workspace') {
-  try {return {state:JSON.parse(await readFile(path.join(storage,`${name}.json`),'utf8')),recovered:false};}
-  catch(error) {
-    if(error.code==='ENOENT')throw error;
-    const state=JSON.parse(await readFile(path.join(storage,`${name}.backup.json`),'utf8'));
-    // Preserve the corrupt bytes for recovery rather than overwrite them.
-    await rename(path.join(storage,`${name}.json`),path.join(storage,`${name}.corrupt-${randomUUID()}.json`));
-    return {state,recovered:true};
+export async function writeWorkspace(storage,state,name='workspace') {
+  await mkdir(storage,{recursive:true});
+  const file=path.join(storage,`${name}.json`);
+  const bytes=JSON.stringify(state,null,2);
+  let previous;
+  try { previous=await readFile(file); }
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  if(previous){
+    JSON.parse(previous.toString());
+    await atomicWrite(path.join(storage,`${name}.backup.json`),previous);
   }
+  await atomicWrite(file,bytes);
+}
+
+// 只有缺失、语法损坏或校验明确返回 false 才尝试备份。权限、版本和项目身份错误必须报出。
+// 先验证备份，再保留原始字节并原子恢复主文件，避免第二次启动时主文件和备份同时丢失。
+export async function loadWorkspace(storage,name='workspace',{
+  validate=()=>true, onRestore=()=>{}, readOnly=false,
+}={}) {
+  const file=path.join(storage,`${name}.json`);
+  let original;
+  try {original=await readFile(file);}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+  if(original){
+    let parsed;
+    try {parsed=JSON.parse(original.toString());}
+    catch(error){if(!(error instanceof SyntaxError))throw error;}
+    if(parsed!==undefined && validate(parsed))return {state:parsed,recovered:false};
+  }
+  let state;
+  try {
+    state=JSON.parse(await readFile(path.join(storage,`${name}.backup.json`),'utf8'));
+    if(!validate(state))throw new Error('备份格式不正确');
+  } catch(error) {
+    throw new Error(`${name}.json 损坏或缺失，备份不可用，已保留现有文件`,{cause:error});
+  }
+  if(!readOnly){
+    onRestore(state);
+    if(original)await writeFile(path.join(storage,`${name}.corrupt-${randomUUID()}.json`),original,{mode:0o600,flag:'wx',flush:true});
+    await atomicWrite(file,JSON.stringify(state,null,2));
+  }
+  return {state,recovered:true};
 }
 
 /**

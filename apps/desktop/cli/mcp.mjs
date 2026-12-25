@@ -26,8 +26,8 @@ const TOOLS = [
   {name: 'generate', description: '生成平假名、可选对齐和伴奏。结果仍需校对。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, align: {type: 'boolean'}, audio: {type: 'string'}, model: {type: 'string'}}, required: ['project']}},
   {name: 'review_show', description: '打开校对稿，返回逐句内容和时间问题。', inputSchema: {type: 'object', properties: {project: {type: 'string'}}, required: ['project']}},
   {name: 'review_apply', description: '保存一整份校对稿。必须带当前 revision。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, review: {type: 'object'}}, required: ['project', 'review']}},
-  {name: 'export_video', description: '导出带字幕的 MP4。默认要求逐句确认。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, out: {type: 'string'}, allowUnreviewed: {type: 'boolean'}}, required: ['project', 'out']}},
-  {name: 'export_sidecar', description: '导出 ASS、SRT 或伴奏。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, kind: {type: 'string'}, out: {type: 'string'}}, required: ['project', 'kind', 'out']}},
+  {name: 'export_video', description: '导出带字幕的 MP4 和同名 .ass、.layout.json。默认要求逐句确认，任一文件已存在时请换名。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, out: {type: 'string'}, allowUnreviewed: {type: 'boolean'}}, required: ['project', 'out']}},
+  {name: 'export_sidecar', description: '导出 ASS、SRT 或伴奏，不覆盖已有文件。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, kind: {type: 'string'}, out: {type: 'string'}}, required: ['project', 'kind', 'out']}},
 ];
 
 const COMMAND = {

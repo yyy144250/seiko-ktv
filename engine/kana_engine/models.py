@@ -18,6 +18,7 @@ Electron 通过 `python-runner.mjs` 启动 `scripts/manage_models.py`、
 """
 from __future__ import annotations
 
+import json
 import platform
 import sys
 from pathlib import Path
@@ -129,24 +130,51 @@ def asr_download_patterns(backend=None):
     return list(_MLX_FILES if backend == "mlx" else _FASTER_WHISPER_FILES)
 
 
-def asr_model_installed(folder, backend=None):
-    """检查本地目录是否已具备该 backend 所需的模型文件。
+def _nonempty_file(path):
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
-    输入：
-    - folder：模型目录路径（字符串或 Path）。
-    - backend：默认 `asr_backend()`。
-    输出：`True` 表示已安装；缺 `config.json` 或权重文件则 `False`。
-    MLX 要求 `weights.safetensors` 或 `weights.npz` 之一；faster-whisper
-    要求 `model.bin`。
-    失败：本函数不抛异常。
-    """
+
+def _valid_json(path, expected=dict):
+    """只做格式检查，不加载推理框架或将权重读入内存。"""
+    if not _nonempty_file(path):
+        return False
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = json.load(stream)
+        return isinstance(data, expected) and bool(data)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def separator_model_installed(folder):
+    """与 separate_local.py 的离线模式所需文件保持一致。"""
+    folder = Path(folder)
+    return _nonempty_file(folder / SEPARATOR_MODEL) and all(
+        _valid_json(folder / name)
+        for name in ("mdx_model_data.json", "vr_model_data.json", "download_checks.json")
+    )
+
+
+def asr_model_installed(folder, backend=None):
+    """检查当前后端实际选用的权重与配置，兼容旧缓存里的可选词表格式。"""
     backend = asr_backend() if backend is None else backend
     folder = Path(folder)
-    if not (folder / "config.json").is_file():
+    if not _valid_json(folder / "config.json"):
         return False
     if backend == "mlx":
-        return any((folder / name).is_file() for name in ("weights.safetensors", "weights.npz"))
-    return (folder / "model.bin").is_file()
+        # mlx_whisper 仅在 safetensors 不存在时才回退到 npz。
+        weights = folder / "weights.safetensors"
+        return _nonempty_file(weights if weights.exists() else folder / "weights.npz")
+    if backend != "faster-whisper" or not _nonempty_file(folder / "model.bin"):
+        return False
+    for name in ("tokenizer.json", "preprocessor_config.json", "vocabulary.json"):
+        path = folder / name
+        if path.exists() and not _valid_json(path, (dict, list) if name == "vocabulary.json" else dict):
+            return False
+    return True
 
 
 def public_asr_models():

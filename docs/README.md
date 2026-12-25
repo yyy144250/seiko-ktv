@@ -1,8 +1,8 @@
 # 文档导航
 
-文档版本：0.4 · 更新日期：2026-11-06 · 状态：桌面闭环开发预览与真实全曲导出已验证，歌曲质量和公开发行待验收。
+当前源码为 [v0.8.0](releases/v0.8.0.md)。本版重点是[生成与项目恢复](specs/input-recovery.md)，新增[歌词听写和时间对齐评测](engineering/accuracy.md)。下方早期记录保留当时的验证范围。
 
-本轮进展：[桌面验收记录](engineering/validation/desktop-2026-11-06.md)；新增[可变校对行与局部重试](adr/009-review-structure-and-local-retry.md)、[字幕输入和恢复](specs/input-recovery.md)。历史验证文档保留当时限制，当前状态优先阅读本轮记录和路线图。
+历史进展：[桌面验收记录](engineering/validation/desktop-2026-11-06.md)；新增[可变校对行与局部重试](adr/009-review-structure-and-local-retry.md)、[字幕输入和恢复](specs/input-recovery.md)。历史验证文档保留当时限制，当前状态优先阅读本轮记录和路线图。
 
 开发进度：已完成 [S0 第一轮部分验证](engineering/validation/s0-2026-11-04.md)和[真实 MV 分离、OCR、注音导出](engineering/validation/s0-2026-11-05.md)。其余文档仍描述目标架构，未因局部引擎可运行而全部标为已实现。
 

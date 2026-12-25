@@ -1,13 +1,14 @@
 """Freeze a desktop review into a validated project and export with libass.
 
-命令：`python scripts/export_review.py <snapshot.json> <destination> [--check-only] [--replace]`
+命令：`python scripts/export_review.py <snapshot.json> <destination> [--check-only] [--layout-out <layout.json>]`
 打包后：`seiko-worker export_review.py ...`
 
 调用方：Electron 导出（`main.mjs`）把当前校对快照冻成项目并导出视频。
 `--check-only` 只校验布局、不启动编码器。开发者也可以对一份 snapshot 做导出。
 
 输入：snapshot JSON（视频路径与哈希、review 行、可选伴奏路径与哈希）；目标视频路径。
-输出：在 snapshot 同目录写 `project.json`；非 check-only 时写出目标视频（及引擎附带字幕）。
+输出：在本次独立快照目录写 `project.json`（重用快照时追加唯一后缀）；非 check-only 时写出目标视频（及引擎附带字幕）。
+输出文件须使用新文件名，包括视频同名 ASS 和排版 JSON。
 stdout 打印导出结果 JSON。失败时 stderr 最后一行是 `{"userError": "..."}`，
 Electron 会把它展示给用户。
 
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
+from uuid import uuid4
 
 from kana_engine.errors import EngineError
 from kana_engine.project import digest, validate
@@ -164,12 +166,19 @@ def build_project(snapshot, directory):
     return project
 
 
+def write_new(path, text):
+    try:
+        with path.open('x', encoding='utf-8') as stream:
+            stream.write(text)
+    except FileExistsError as error:
+        raise EngineError('OUTPUT_EXISTS', f'已有同名文件：{path.name}') from error
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot',type=Path)
     parser.add_argument('destination',type=Path)
     parser.add_argument('--check-only',action='store_true')
-    parser.add_argument('--replace',action='store_true')
     parser.add_argument('--layout-out',type=Path)
     args=parser.parse_args()
     snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
@@ -179,13 +188,16 @@ def main():
     fill_words = review_fill_words(review) if starts is not None else None
     overlays = review_overlays(review)
     project_path=args.snapshot.parent/'project.json'
-    project_path.write_text(json.dumps(project,ensure_ascii=False,indent=2), encoding="utf-8")
-    layout, ass, _ = build_layout(project_path, vocal_starts=starts, fill_words=fill_words, overlays=overlays)  # Fail layout before starting the video encoder.
+    if project_path.is_symlink() or project_path.exists():
+        project_path = project_path.with_name(f'project-{uuid4().hex}.json')
+    write_new(project_path, json.dumps(project,ensure_ascii=False,indent=2))
+    if args.check_only or args.layout_out:
+        layout, ass, _ = build_layout(project_path, vocal_starts=starts, fill_words=fill_words, overlays=overlays)
     if args.layout_out:
-        args.layout_out.write_text(json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8")
-        args.layout_out.with_suffix('.ass').write_text(ass, encoding="utf-8")
+        write_new(args.layout_out, json.dumps(layout, ensure_ascii=False, indent=2))
+        write_new(args.layout_out.with_suffix('.ass'), ass)
     if not args.check_only:
-        result=export_video(project_path,args.destination,vocal_starts=starts,fill_words=fill_words,overlays=overlays,replace=args.replace)
+        result=export_video(project_path,args.destination,vocal_starts=starts,fill_words=fill_words,overlays=overlays)
     else: result={'layoutValid':True,'lines':len(project['lines']),'layout':layout}
     print(json.dumps(result))
 

@@ -8,7 +8,7 @@
  * 拉取一次项目库。打开或新建成功后调用 `enter()` 进入工作室。
  */
 import {useEffect,useState} from 'react';
-import {unwrap,type SongCard,type SongFolder,type LibraryAction} from './types';
+import {unwrap,type SongCard,type SongFolder,type LibraryAction,type BatchReport} from './types';
 import {DEFAULT_ASR_MODEL} from '../shared/models.mjs';
 import {Brand} from './Brand';
 import './library.css';
@@ -16,6 +16,32 @@ import './library.css';
 /** 需要弹出名称/移动对话框的操作及其标题。 */
 const labels={new:'新建项目',copy:'创建副本',rename:'重命名',newFolder:'新建文件夹',renameFolder:'重命名文件夹',move:'移动到文件夹'};
 type FormAction=keyof typeof labels;
+
+const batchLabels:Record<string,string> = {
+  'needs-review':'已生成', partial:'部分失败', failed:'失败', skipped:'跳过', cancelled:'已取消', 'not-started':'未开始',
+};
+
+function BatchSummary({report}:{report:BatchReport}){
+  const {summary, generated}=report;
+  const counts=Object.entries(batchLabels).flatMap(([status,label])=>{
+    if(status==='needs-review')return [];
+    const count=summary.filter(item=>item.status===status).length;
+    return count ? [label+' '+count+' 首'] : [];
+  });
+  const incomplete=summary.filter(item=>item.status!=='needs-review');
+  const retry=incomplete.some(item=>item.status!=='skipped');
+  return <section className="batch-summary">
+    <strong role="status">本次生成 {generated} 首{counts.length?' · '+counts.join(' · '):''}</strong>
+    {retry&&<p>处理问题后再次点击「批量生成未完成项目」，已生成的项目会自动跳过。</p>}
+    {!!incomplete.length&&<details open={retry}>
+      <summary>查看未完成和跳过的项目</summary>
+      <ul>{incomplete.map(item=><li key={item.id}>
+        <b>{item.name}</b> · {batchLabels[item.status]||item.status}{item.reason&&' · '+item.reason}
+      </li>)}</ul>
+    </details>}
+  </section>;
+}
+
 /** 项目库主组件。`enter` 由外层 `Studio` 传入，用于切到编辑工作室。 */
 export function Library({enter}:{enter:()=>void}){
   const api=window.kana;
@@ -23,7 +49,9 @@ export function Library({enter}:{enter:()=>void}){
   const [query,setQuery]=useState(''),[name,setName]=useState(''),[folder,setFolder]=useState<string|null>(null);
   const [form,setForm]=useState<{action:FormAction;id?:string;folder?:string|null}|null>(null);
   const [moveTo,setMoveTo]=useState<string|null>(null);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[batchNote,setBatchNote]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [batchProgress,setBatchProgress]=useState(''),[stopping,setStopping]=useState(false);
+  const [batchReport,setBatchReport]=useState<BatchReport|null>(null);
   const [agentMessage,setAgentMessage]=useState('');
   const locked=busy||!!agentMessage;
   /**
@@ -38,6 +66,7 @@ export function Library({enter}:{enter:()=>void}){
       if(action)await unwrap(api.project({action,id,name,folder:nextFolder===undefined?folder:nextFolder}));
       if(action==='open'||action==='new'){enter();return;}
       if(action==='reveal')return;
+      setBatchReport(null);
       setForm(null);
       const data=await unwrap(api.library());
       setRoot(data.root);setItems(data.items);setFolders(data.folders||[]);
@@ -58,15 +87,28 @@ export function Library({enter}:{enter:()=>void}){
     return ()=>{stop();stopReload?.();};
   },[api]);
   async function batch(){
-    if(!api||busy)return;
-    setBusy(true);setError('');setBatchNote('正在按当前默认选项批量生成…');
+    if(!api||locked)return;
+    setBusy(true);setError('');setBatchReport(null);setBatchProgress('正在检查项目库…');
+    const stop=api.onProgress(value=>{
+      const message=typeof value==='string'?value:value.message;
+      if(message)setBatchProgress(message);
+    });
     try{
       const result=await unwrap(api.batchGenerate({options:{align:true,audio:'separate',model:DEFAULT_ASR_MODEL}}));
-      setBatchNote(`批量生成结束：完成 ${result.generated} 首。${result.summary.filter(item=>item.status==='failed').map(item=>item.name+'：'+item.reason).join('；')}`);
+      setBatchReport(result);
+    }catch(e){setError((e as Error).message);}
+    finally{stop();setBatchProgress('');setStopping(false);}
+    try{
       const data=await unwrap(api.library());
       setRoot(data.root);setItems(data.items);setFolders(data.folders||[]);
-    }catch(e){setError((e as Error).message);setBatchNote('');}
+    }catch(e){setError((e as Error).message);}
     finally{setBusy(false);}
+  }
+  async function cancelBatch(){
+    if(!api||!batchProgress||stopping)return;
+    setStopping(true);
+    try{await unwrap(api.cancel());}
+    catch(e){setError((e as Error).message);setStopping(false);}
   }
   /** 打开名称或移动对话框，并预填当前项目/文件夹名。复制时追加「· 副本」。 */
   function edit(action:FormAction,item?:SongCard,folderName?:string|null){
@@ -98,13 +140,16 @@ export function Library({enter}:{enter:()=>void}){
         <input type="search" aria-label="搜索项目" placeholder="搜索项目、视频或文件夹" value={query} onChange={e=>setQuery(e.target.value)}/>
         {!folder&&<button disabled={locked||!root} onClick={()=>edit('newFolder')}>新建文件夹</button>}
         <button className="primary" disabled={locked||!root} onClick={()=>edit('new')}>＋ 新建项目</button>
-        <button disabled={locked||!root||!api} onClick={()=>void batch()}>批量生成未完成项目</button>
+        <button disabled={locked||!root||!api} title="处理整个项目库，失败或中断的项目沿用原选项重试" onClick={()=>void batch()}>批量生成未完成项目</button>
       </div>
       {folder&&<p className="folder-path">文件夹 · {folder} · 可把同一歌手的歌放在这里</p>}
       {agentMessage&&<p className="agent-banner" role="status">{agentMessage}。完成后列表会自动刷新。</p>}
       {!form&&error&&<p className="warning" role="alert">{error}</p>}
-      {busy&&<p role="status">正在处理项目…</p>}
-      {batchNote&&<p className="help">{batchNote}</p>}
+      {batchProgress?<div className="batch-summary">
+        <span role="status">{stopping?'正在停止，保留已完成的阶段…':batchProgress}</span>
+        <button disabled={stopping} onClick={()=>void cancelBatch()}>取消批量生成</button>
+      </div>:busy&&<p role="status">正在处理项目…</p>}
+      {batchReport&&<BatchSummary report={batchReport}/>}
       {!busy&&!shown.length&&!shownFolders.length&&<div className="no-songs"><div className="empty-star" aria-hidden="true">♪</div><h2>{items.length||folders.length?'没有匹配的项目':'开始制作第一首歌'}</h2><p>{items.length||folders.length?'试试其他关键词':'可以先建文件夹，再把同一歌手的歌放进去。'}</p></div>}
       {!!shownFolders.length&&<div className="folder-grid">{shownFolders.map(item=><article key={item.name} className="folder-card">
         <button className="open-folder" disabled={locked} onClick={()=>setFolder(item.name)}>
@@ -124,6 +169,7 @@ export function Library({enter}:{enter:()=>void}){
             <span>{item.stage}{item.total>0?' · '+item.confirmed+'/'+item.total:''}</span>
           </div>
           <strong title={item.name}>{item.name}</strong>
+          {item.recoveredFromBackup&&<small className="recovery-note">已从备份恢复，请核对最近修改</small>}
           <small>{searching&&item.folder?item.folder+' · ':''}{item.edited?'编辑于 '+new Date(item.edited).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):item.id}</small>
         </button>
         <fieldset disabled={locked}><button disabled={item.broken} onClick={()=>edit('rename',item)}>重命名</button>
