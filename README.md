@@ -6,15 +6,15 @@
 
 ## 下载
 
-当前版本是 **v0.6.0**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
+当前版本是 **v0.7.0**。推送标签后，GitHub Actions 会生成 macOS Apple Silicon 与 Windows x64 安装包：
 
-- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.6.0)
-- [v0.6.0 说明](docs/releases/v0.6.0.md)
-- macOS DMG：`seiko-0.6.0-macos-arm64.dmg`
-- macOS ZIP：`seiko-0.6.0-macos-arm64.zip`
-- Windows ZIP：`seiko-0.6.0-windows-x64.zip`
+- [Release 页面](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.7.0)
+- [v0.7.0 说明](docs/releases/v0.7.0.md)
+- macOS DMG：`seiko-0.7.0-macos-arm64.dmg`
+- macOS ZIP：`seiko-0.7.0-macos-arm64.zip`
+- Windows ZIP：`seiko-0.7.0-windows-x64.zip`
 
-这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的安装包仍可从 [v0.5.4](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.5.4) 下载。
+这是开发预览版。macOS 使用 ad-hoc 签名，未经 Apple 公证；Windows 包未签名。上一版已发布的安装包仍可从 [v0.6.0](https://github.com/yyy144250/seiko-ktv/releases/tag/v0.6.0) 下载。
 
 ## 能做什么
 
