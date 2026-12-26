@@ -155,3 +155,17 @@ def test_find_windows_libass_uses_msys2_location_prefix(tmp_path, monkeypatch):
     directory, library = find_windows_libass()
     assert library == dll
     assert directory == dll.parent
+
+
+def test_macos_install_name_edits_precede_resigning(monkeypatch, tmp_path):
+    import prepare_native as native
+
+    library = tmp_path / "libgraphite2.3.dylib"
+    commands = []
+    monkeypatch.setattr(native, "macho_rpaths", lambda _: [])
+    monkeypatch.setattr(native, "run_checked", commands.append)
+    monkeypatch.setattr(native.subprocess, "run", lambda args, **kwargs: commands.append(args))
+    native.rewrite_macos_library(library, ["/opt/homebrew/lib/libfoo.dylib"])
+    assert all(command[0] == "install_name_tool" for command in commands[:-1])
+    assert commands[0][1:3] == ["-id", "@loader_path/libgraphite2.3.dylib"]
+    assert commands[-1] == ["codesign", "--force", "--sign", "-", str(library)]

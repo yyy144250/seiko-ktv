@@ -222,7 +222,9 @@ def rewrite_macos_library(path, dependency_names):
     输出：无。
     失败：`install_name_tool` 或 `codesign` 失败时抛错。
     """
-    subprocess.run(["codesign", "--remove-signature", str(path)], capture_output=True)
+    # Keep the original signature slot through install_name_tool. Stripping
+    # it first leaves a gap in __LINKEDIT on Homebrew graphite2 (Xcode 16).
+    # The final codesign --force below replaces the invalidated signature.
     run_checked(["install_name_tool", "-id", f"@loader_path/{path.name}", str(path)])
     for name in dependency_names:
         if is_system_macho(name):

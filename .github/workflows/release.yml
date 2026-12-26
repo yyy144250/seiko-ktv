@@ -4,6 +4,12 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "重新构建尚未发布的已有版本标签（例如 v0.10.1）"
+        required: true
+        type: string
   push:
     tags:
       - "v*"
@@ -11,8 +17,11 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -21,11 +30,14 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
       - name: Check tag, version, and notes
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
-          test "${GITHUB_REF_NAME}" = "v${version}"
-          test -f "docs/releases/${GITHUB_REF_NAME}.md"
+          test "${RELEASE_TAG}" = "v${version}"
+          test -f "docs/releases/${RELEASE_TAG}.md"
           test "$(uname -m)" = "arm64"
           test "$(sw_vers -productVersion | cut -d. -f1)" = "15"
       - uses: actions/setup-python@v5
@@ -46,7 +58,14 @@ jobs:
       - name: Prepare relocatable native tools
         run: |
           brew install libass
-          .venv/bin/python scripts/prepare_native.py --force
+          # A manual retry may repair host tooling without changing the tag.
+          # Keep app code, dependency locks and release metadata at the tag.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            git show "$GITHUB_SHA:scripts/prepare_native.py" > "$RUNNER_TEMP/prepare_native.py"
+            PYTHONPATH="$PWD/scripts" .venv/bin/python "$RUNNER_TEMP/prepare_native.py" --output "$PWD/.local/native" --force
+          else
+            .venv/bin/python scripts/prepare_native.py --force
+          fi
       - name: Test
         run: |
           .venv/bin/python -m pytest -q
@@ -56,17 +75,17 @@ jobs:
         run: |
           .venv/bin/python scripts/build_engine.py --desktop
           .venv/bin/python scripts/audit_bundle.py dist/seiko-worker
-          mkdir -p "dist/releases/${GITHUB_REF_NAME}"
-          .venv/bin/python scripts/package_desktop.py --release --dmg --output "dist/releases/${GITHUB_REF_NAME}/seiko.app"
-          app_worker="dist/releases/${GITHUB_REF_NAME}/seiko.app/Contents/Resources/seiko-worker/seiko-worker"
+          mkdir -p "dist/releases/${RELEASE_TAG}"
+          .venv/bin/python scripts/package_desktop.py --release --dmg --output "dist/releases/${RELEASE_TAG}/seiko.app"
+          app_worker="dist/releases/${RELEASE_TAG}/seiko.app/Contents/Resources/seiko-worker/seiko-worker"
           "$app_worker" manage_models.py list
           "$app_worker" check_mlx.py
           SEIKO_MLX_DEVICE=cpu "$app_worker" check_mlx.py
           mkdir -p dist/upload
-          cp "dist/releases/${GITHUB_REF_NAME}/seiko-${GITHUB_REF_NAME#v}-macos-arm64.zip" dist/upload/
-          cp "dist/releases/${GITHUB_REF_NAME}/seiko-${GITHUB_REF_NAME#v}-macos-arm64.dmg" dist/upload/
-          cp "dist/releases/${GITHUB_REF_NAME}/release.json" dist/upload/
-          rm -rf dist/seiko-worker "dist/releases/${GITHUB_REF_NAME}/seiko.app" build
+          cp "dist/releases/${RELEASE_TAG}/seiko-${RELEASE_TAG#v}-macos-arm64.zip" dist/upload/
+          cp "dist/releases/${RELEASE_TAG}/seiko-${RELEASE_TAG#v}-macos-arm64.dmg" dist/upload/
+          cp "dist/releases/${RELEASE_TAG}/release.json" dist/upload/
+          rm -rf dist/seiko-worker "dist/releases/${RELEASE_TAG}/seiko.app" build
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -84,11 +103,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Check tag, version, and notes
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
-          test "${GITHUB_REF_NAME}" = "v${version}"
-          test -f "docs/releases/${GITHUB_REF_NAME}.md"
+          test "${RELEASE_TAG}" = "v${version}"
+          test -f "docs/releases/${RELEASE_TAG}.md"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -122,12 +143,12 @@ jobs:
       - name: Build and package Windows app
         run: |
           .venv/Scripts/python scripts/build_engine.py --desktop
-          mkdir -p "dist/releases/${GITHUB_REF_NAME}"
-          .venv/Scripts/python scripts/package_windows.py --release --output "dist/releases/${GITHUB_REF_NAME}/seiko-windows"
+          mkdir -p "dist/releases/${RELEASE_TAG}"
+          .venv/Scripts/python scripts/package_windows.py --release --output "dist/releases/${RELEASE_TAG}/seiko-windows"
           mkdir -p dist/upload
-          cp "dist/releases/${GITHUB_REF_NAME}/seiko-${GITHUB_REF_NAME#v}-windows-x64.zip" dist/upload/
-          cp "dist/releases/${GITHUB_REF_NAME}/release.json" dist/upload/
-          rm -rf dist/seiko-worker "dist/releases/${GITHUB_REF_NAME}/seiko-windows" build
+          cp "dist/releases/${RELEASE_TAG}/seiko-${RELEASE_TAG#v}-windows-x64.zip" dist/upload/
+          cp "dist/releases/${RELEASE_TAG}/release.json" dist/upload/
+          rm -rf dist/seiko-worker "dist/releases/${RELEASE_TAG}/seiko-windows" build
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -143,6 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -160,4 +182,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python scripts/assemble_release.py --macos dist/artifacts/macos --windows dist/artifacts/windows --output dist/release-assets
-          python scripts/publish_release.py dist/release-assets --repo "${GITHUB_REPOSITORY}" --notes "docs/releases/${GITHUB_REF_NAME}.md"
+          python scripts/publish_release.py dist/release-assets --repo "${GITHUB_REPOSITORY}" --notes "docs/releases/${RELEASE_TAG}.md"

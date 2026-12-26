@@ -27,6 +27,8 @@ git push origin main
 git push origin vX.Y.Z
 ```
 
+当标签对应的发布因构建工具失败且尚未创建 Release 时，可修复主分支工具后执行 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`。三个任务都检出指定标签，只有 macOS 原生工具准备脚本取自本次手动运行选择的分支。源码、依赖锁、应用版本、发布说明及提交号都以标签为准。请勿移动已有标签。
+
 标签必须指向已包含该工作流的提交。已发布的同名 Release 不会被覆盖。本地仍可分别打包，但正式发布需要两个平台的产物：
 
 ```sh
