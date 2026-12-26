@@ -156,3 +156,22 @@ test('mora curves survive save, source toggles, and locks, and expire on edits',
     assert.equal(validateReview(state,{...state.review,lines:[{...current,...bad}]}).lines[0].mora,undefined);
   }
 });
+
+test('fill lead defaults only for new drafts, migrates once and preserves acoustic times',()=>{
+  const state=fixture();
+  state.review=openReview(state,'generation');
+  assert.equal(state.review.fillLeadMs,100);
+  state.review.lines[0].confirmed=true;
+  for(const fillLeadMs of [-10,201,10.1,105,null,true,'100'])
+    assert.throws(()=>validateReview(state,{...state.review,fillLeadMs}),/变色提前量/);
+  const saved=validateReview(state,{...state.review,fillLeadMs:150,karaoke:false});
+  assert.deepEqual(saved.lines,state.review.lines);
+  state.review=saved;
+  assert.equal(openReview(state,'generation').fillLeadMs,150);
+  delete state.review.fillLeadMs;
+  assert.equal(requireExportable(state,{generationId:'generation',revision:1}).fillLeadMs,0);
+  state.review=openReview(state,'generation');
+  assert.equal(state.review.fillLeadMs,0);
+  assert.equal(state.review.revision,2);
+  assert.equal(openReview(state,'generation').revision,2);
+});

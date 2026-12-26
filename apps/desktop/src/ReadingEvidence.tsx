@@ -18,7 +18,7 @@ const signed = (v:number) => (v>0?'+':'')+v.toFixed(2);
 export function ReadingEvidence({change}:{change:ReadingChange}) {
   if(!change.reason || !change.evidence)return null;
   const {evidence,reason} = change;
-  const label = change.retain?'保留原读音':change.strong?'高可信候选':'需试听';
+  const label = change.retain?'建议保留原读音':change.strong?'高可信候选':'需试听';
   const support = evidence.filter(e=>e.margin>0).length;
   return <details className="reading-evidence">
     <summary>{label} · {reasons[reason] || '请试听确认'}</summary>

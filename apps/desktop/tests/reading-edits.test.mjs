@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {editReading,readingStatus} from '../shared/reading-edits.mjs';
+import {applyReadingChoice,editReading,readingStatus} from '../shared/reading-edits.mjs';
 import {checkAudioReadings,correctDraft} from '../electron/reading-check.mjs';
 
 const parts=[{start:0,end:1,reading:'ほし'},{start:1,end:2,reading:'くず'}];
@@ -40,4 +40,49 @@ test('compound changes cannot cross locked parts, gaps, or competing proposals',
   for(const patch of [{locked:true},{confirmed:true},{start:2,end:3}])
     await assert.rejects(check(t,{...row,readings:[parts[0],{...parts[1],...patch}]}),/不一致/);
   await assert.rejects(check(t,row,[change,{...change,start:1,before:'くず'}]),/不一致/);
+});
+
+test('manual adoption and restore only reopen the selected reading, including legacy confirmations',()=>{
+  const candidate={...change,parts,strong:false,reason:'no-word-time'};
+  const other={...row,id:'y',confirmed:true};
+  for(const flags of [{confirmed:true},{confirmed:false,readingsConfirmed:true,textConfirmed:true,timingConfirmed:true}]){
+    const line={...row,...flags,readings:parts,startLocked:true,endLocked:true,mora:{timings:[]}};
+    const [adopted,untouched]=applyReadingChoice([line,other],{kind:'adopt',change:candidate});
+    assert.equal(untouched,other);
+    assert.equal(readingStatus(adopted.readings,candidate),'applied');
+    assert.equal(adopted.mora,undefined);
+    assert.equal(adopted.confirmed,false);
+    assert.equal(adopted.readingsConfirmed,false);
+    assert.equal(adopted.textConfirmed,true);
+    assert.equal(adopted.timingConfirmed,true);
+    assert.equal(adopted.startLocked,true);
+    assert.equal(adopted.endLocked,true);
+    const [restored]=applyReadingChoice([{...adopted,confirmed:true,readingsConfirmed:true}],{kind:'restore',change:candidate});
+    assert.deepEqual(restored,{...adopted,readings:parts});
+  }
+});
+
+test('batch adoption never reopens a confirmed reading even for a single candidate',()=>{
+  const candidate={...change,parts};
+  const batch=changes=>applyReadingChoice([row],{kind:'batch',changes})[0];
+  for(const flags of [{confirmed:true},{readingsConfirmed:true}]){
+    const line={...row,...flags};
+    assert.equal(applyReadingChoice([line],{kind:'batch',changes:[candidate]})[0],line);
+  }
+  for(const patch of [{strong:false},{reason:'original'},{retain:true}]){
+    assert.equal(batch([{...candidate,...patch}]),row);
+  }
+  assert.equal(readingStatus(batch([candidate]).readings,candidate),'applied');
+});
+
+test('manual choices still reject stale lyrics, edited readings and individually locked spans',()=>{
+  const candidate={...change,parts,strong:false,retain:true,reason:'original'};
+  const adopt=line=>applyReadingChoice([line],{kind:'adopt',change:candidate})[0];
+  assert.equal(readingStatus(adopt({...row,readingsConfirmed:true}).readings,candidate),'applied');
+  for(const patch of [{surface:'新詞'}, ...[{reading:'せい'},{locked:true},{confirmed:true}].map(r=>({
+    readings:[{...parts[0],...r},parts[1]]
+  }))]){
+    const line={...row,...patch,confirmed:true};
+    assert.equal(adopt(line),line);
+  }
 });

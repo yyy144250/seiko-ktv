@@ -10,6 +10,7 @@
 import {useEffect,useState} from 'react';
 import {unwrap,type SongCard,type SongFolder,type LibraryAction,type BatchReport} from './types';
 import {DEFAULT_ASR_MODEL} from '../shared/models.mjs';
+import {ClientGuide} from './ClientGuide';
 import {Brand} from './Brand';
 import './library.css';
 
@@ -127,7 +128,7 @@ export function Library({enter}:{enter:()=>void}){
   const shownFolders=searching?[]:folder?[]:folders;
   return <div className="catalog">
     <header><Brand/>
-      <div className="location"><button title={root} disabled={locked||!root} onClick={()=>run('reveal')}>在{window.kana?.fileManager || 'Finder'}打开项目库</button>
+      <div className="location"><ClientGuide/><button title={root} disabled={locked||!root} onClick={()=>run('reveal')}>在{window.kana?.fileManager || 'Finder'}打开项目库</button>
       <details><summary>切换位置</summary><div><strong>项目库文件夹</strong><p>{root||'未连接'}</p>
         <p>选择空文件夹或已有项目库。切换后原项目保留在原位置。</p>
         <button disabled={locked} onClick={()=>run('choose')}>选择文件夹…</button>

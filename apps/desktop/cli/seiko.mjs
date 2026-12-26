@@ -14,6 +14,7 @@
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {clientGuide} from '../electron/client-guide.mjs';
 import {Studio, defaultBase, defaultRoot, runStudioCommand} from '../electron/studio.mjs';
 import {callControl, guiAlive, waitForControl} from './control-client.mjs';
 import {settingsSchema, previewGuide} from '../electron/review-settings.mjs';
@@ -23,6 +24,7 @@ const HELP = `seiko 命令行
 成功时 stdout 为 JSON。失败时 stderr 为 {"ok":false,"error":"..."}。
 导出只创建新文件。导出视频时还会生成同名 .ass 和 .layout.json，任一文件已存在都需换名。
 
+  guide  读取给 AI 的客户端使用说明，无需打开项目
   status [--project ID|名称]
   project list
   project create --title 名称 [--video MV路径] [--lyrics 文本|--file 歌词文件] [--folder 分组]
@@ -43,7 +45,7 @@ const HELP = `seiko 命令行
   mcp
 
 只改画面或音轨时先读 review settings，再带返回的 generationId 和 revision 提交局部设置。
-例如 --patch '{"holdMs":800,"style":{"fontSizePx":60}}'。生成和校对时间使用微秒，提前及停留使用毫秒。
+例如 --patch '{"fillLeadMs":100,"holdMs":800,"style":{"fontSizePx":60}}'。生成和校对时间使用微秒，提前及停留使用毫秒。
 review preview 只计算该时刻的字幕，不播放或重新听写。大屏预览按 T，全屏按 F，均不影响导出。
 review apply 接收 review show 输出的 value.review，保留逐句 ID、词时间、已锁定和已确认内容。
 `;
@@ -132,6 +134,10 @@ export async function runCli(argv = process.argv.slice(2)) {
   const {positional, flags} = parseArgs(argv);
   if (flags.help || positional[0] === 'help') {
     process.stdout.write(HELP);
+    return;
+  }
+  if (positional[0] === 'guide') {
+    process.stdout.write(JSON.stringify({ok:true,value:{guide:clientGuide()}})+'\n');
     return;
   }
   if (positional[0] === 'mcp') {

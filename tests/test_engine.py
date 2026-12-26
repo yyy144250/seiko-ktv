@@ -305,3 +305,37 @@ def test_fill_uses_sung_text_in_both_modes(project, tmp_path, mode):
     assert [run["fillCs"] for run in runs[:2]] == [[100, 140], [140, 160]]
     assert runs[2]["fillCs"][0] == 250
     assert r"\kf40" in ass
+
+
+def test_fill_lead_shifts_only_the_sweep_and_preserves_mora_pauses(project, tmp_path):
+    font = resource_root() / "resources/fonts/NotoSansCJKjp-Regular.otf"
+    project["assets"][1].update(location={"kind": "external", "path": str(font)},
+                                byteSize=font.stat().st_size, sha256=digest(font))
+    project["style"].update(countdown=False, mode="ruby")
+    project["cues"][0]["startUs"] = 900_000
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(project))
+    starts = {"line-demo": 1_000_000}
+    base, _, _ = build_layout(path, vocal_starts=starts)
+    early, ass, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=200)
+    before, after = base["cues"][0], early["cues"][0]
+    assert (after["visibleStartUs"], after["visibleEndUs"]) == (before["visibleStartUs"], before["visibleEndUs"])
+    assert all(new["fillCs"] == [t-10 for t in old["fillCs"]]
+               for old, new in zip(before["runs"], after["runs"]))
+    assert "0:00:00.90" in ass
+    words = [{"text": "今日は", "startUs": 1000000, "endUs": 1600000},
+             {"text": "静かな朝です", "startUs": 2500000, "endUs": 4500000}]
+    layout, _, _ = build_layout(path, vocal_starts=starts, fill_words={"line-demo": words}, fill_lead_ms=50)
+    runs = [run for run in layout["cues"][0]["runs"] if run["kind"] == "body"]
+    assert [r["fillCs"] for r in runs[:2]] == [[95, 135], [135, 155]]
+    assert runs[2]["fillCs"][0] == 245
+    curves = [[[100, 110, 1], [120, 140, 2]]] + [[] for _ in runs[1:]]
+    layout, script, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=100, fill_moras={"line-demo": curves})
+    assert layout["cues"][0]["runs"][0]["fillCurve"] == [[90, 100, 1], [110, 130, 2]]
+    assert curves[0][0] == [100, 110, 1]
+    assert r"\t(200,400," in script
+    off, _, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=100, karaoke=False)
+    assert all("fillCs" not in run for run in off["cues"][0]["runs"])
+    for invalid in (-10, 205, 5, 20.5, "100", True):
+        with pytest.raises(ValueError, match="Fill lead"):
+            build_layout(path, fill_lead_ms=invalid)

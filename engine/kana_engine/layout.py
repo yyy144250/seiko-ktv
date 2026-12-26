@@ -326,7 +326,7 @@ def _block_y(style, total_h):
     return style["canvasHeight"] - style["safeMarginYPx"] - total_h
 
 
-def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras=None, overlays=None, karaoke=True, hold_ms=0):
+def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras=None, overlays=None, karaoke=True, hold_ms=0, fill_lead_ms=0):
     """校验工程、测量字形、排版，并生成 layout 字典与 ASS 脚本。
 
     输入：
@@ -334,6 +334,7 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
     - vocal_starts：可选，`lineId -> 开唱微秒`。传入后用开唱时间计算倒计时，
       不传则用 Cue 的 `startUs`，字幕静态显示。
     - karaoke：传入开唱时间时是否渐进填色，关闭后仍按开唱时间倒计时。
+    - fill_lead_ms：整体提前变色，受本组出现时间限制，保留音拍长度和停顿。
     - hold_ms：整组唱完后额外显示的毫秒数，不改变演唱和填色时间。
     - fill_words：可选，`lineId -> [{text,startUs,endUs}]`。能映射到排版组时
       用声学词时间填色，否则按读音长度估算。
@@ -346,6 +347,8 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
     失败：校验失败、字体不是捆绑的 Noto Sans CJK JP、布局模式非法、
     单组过宽、超过 `maxLines`、超出安全区、成对窗口为空时抛 `EngineError`。
     """
+    if type(fill_lead_ms) is not int or not 0 <= fill_lead_ms <= 200 or fill_lead_ms % 10:
+        raise ValueError("Fill lead must be 0 to 200 ms in 10 ms steps")
     if type(hold_ms) is not int or not 0 <= hold_ms <= 1500:
         raise ValueError("Subtitle hold must be an integer from 0 to 1500 ms")
     project_path = Path(project_path)
@@ -492,6 +495,7 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
             visible_start = (item["visible_start"] + 5000) // 10000
             visible_end = max(visible_start + 1, (item["visible_end"] + 5000) // 10000)
             windows = None
+            advance = 0
             if karaoke and vocal_starts is not None:
                 # 填色从开唱厘秒开始，且不得早于 Cue 量化起点；若开唱已不早于
                 # 句末，则退回静态显示。有词时间时优先按词窗口填色。
@@ -502,12 +506,18 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
                     group_texts = [base for base, reading in lyric_groups]
                     mapped = fill_windows_from_words(vocal, end, group_texts, (fill_words or {}).get(cue["lineId"]))
                     windows = iter(mapped) if mapped else estimated_windows(vocal, end, lyric_groups)
+                    # Shift only after matching acoustic timestamps. The saved timings stay unchanged.
+                    advance = min(fill_lead_ms // 10, max(0, vocal - visible_start))
+                    if advance:
+                        windows = ((a - advance, b - advance) for a, b in windows)
             if item["side"] == "center":
                 x_for_row = lambda row, width=s["canvasWidth"], gap=gap: (width - row_width(row, gap))/2
             else:
                 origin = item["x"]
                 x_for_row = lambda row, origin=origin: origin
             curves = (fill_moras or {}).get(cue["lineId"]) if windows else None
+            if curves and advance:
+                curves = [[[a - advance, b - advance, w] for a, b, w in curve] for curve in curves]
             runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows, visible_start, visible_end, end, iter(curves) if curves else None)
             script += chunk
             extra = (overlays or {}).get(cue["lineId"]) or {}

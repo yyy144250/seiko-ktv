@@ -1,3 +1,5 @@
+import {editLine} from './review-anchors.mjs';
+
 /** Only whole, contiguous, editable spans can make up a pronunciation. */
 export function readingParts(readings, change) {
   const parts=readings.filter(r=>r.start<change.end && change.start<r.end);
@@ -29,4 +31,23 @@ export function editReading(readings, change, restore=false, draft=false) {
   const next=readings.slice();
   next.splice(next.indexOf(parts[0]),parts.length,...replacement);
   return next;
+}
+
+export function canBatchAdopt(line, change) {
+  return !line.confirmed && !line.readingsConfirmed && !change.retain &&
+    change.strong === true && change.reason === 'supported';
+}
+
+/** Only an explicit choice for one word may reopen a confirmed reading. */
+export function applyReadingChoice(lines, choice) {
+  const changes=choice.kind==='batch' ? choice.changes : [choice.change];
+  return lines.map(line=>{
+    let readings=line.readings;
+    for (const change of changes) {
+      if (change.id!==line.id || change.surface!==line.surface) continue;
+      if (choice.kind==='batch' && !canBatchAdopt(line,change)) continue;
+      readings=editReading(readings,change,choice.kind==='restore');
+    }
+    return readings===line.readings ? line : editLine(line,{readings});
+  });
 }

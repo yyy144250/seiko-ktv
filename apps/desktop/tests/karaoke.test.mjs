@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {countdownState,karaokeOn,visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownState,effectiveFillLeadMs,groupAppearUs,karaokeOn,visibleIndexes} from '../shared/karaoke.mjs';
 
 const lines=[
   {startUs:4_000_000,endUs:6_000_000},
@@ -65,4 +65,15 @@ test('hold keeps the whole pair until the next lead-in, without a blank frame or
   assert.deepEqual(visibleIndexes(lines,display,6_600_000,'single'),[]);
   assert.deepEqual(visibleIndexes(lines,display,12_800_000,'pair',false,{holdMs:1000}),[2]);
   assert.deepEqual(visibleIndexes(lines,display,12_800_000,'pair',false,{holdMs:1000,durationUs:12_800_000}),[]);
+});
+
+test('fill advance is limited by group visibility, including a countdown and a paired line',()=>{
+  const appear=groupAppearUs(lines,ranges,[0,1],false);
+  assert.equal(effectiveFillLeadMs(lines[0].startUs,appear,100),0);
+  assert.equal(effectiveFillLeadMs(lines[1].startUs,appear,100),100);
+  assert.equal(effectiveFillLeadMs(lines[0].startUs,groupAppearUs(lines,ranges,[0,1],true),100),100);
+  assert.equal(effectiveFillLeadMs(1_000_000,954_000,150),50);
+  assert.equal(effectiveFillLeadMs(1_000_000,956_000,150),40);
+  assert.equal(effectiveFillLeadMs(1_000_000,100_000,0),0);
+  assert.equal(effectiveFillLeadMs(null,0,200),0);
 });

@@ -5,7 +5,7 @@
  * 时间单位均为微秒。`layout` 缺省按 `pair`；`karaoke`/`countdown` 缺省视为开启。
  */
 
-import {holdMs} from './timing.mjs';
+import {fillLeadMs,holdMs} from './timing.mjs';
 
 /** 倒计时最多 4 个圆点。 */
 export const COUNTDOWN_DOTS = 4;
@@ -87,11 +87,18 @@ export function countdownPlan(lines, index) {
 }
 
 /** 一组字幕的出现时间：显示提前量与倒计时起点取更早者，让歌词在圆点出现时已在画面上。 */
-function groupAppearUs(lines, ranges, group, countdownEnabled) {
+export function groupAppearUs(lines, ranges, group, countdownEnabled) {
   const display = ranges[group[0]]?.startUs;
   const plan = countdownEnabled ? countdownPlan(lines, group[0]) : null;
   if (display == null) return plan?.startUs ?? null;
   return plan ? Math.min(display, plan.startUs) : display;
+}
+
+/** 只平移变色曲线，按 ASS 厘秒精度限制在本组可见范围内。 */
+export function effectiveFillLeadMs(startUs, appearUs, setting) {
+  if (startUs == null || appearUs == null) return 0;
+  const cs = us => Math.floor((us + 5000) / 10000);
+  return Math.min(fillLeadMs(setting), Math.max(0, cs(startUs) - cs(appearUs)) * 10);
 }
 
 /**

@@ -227,7 +227,8 @@ def main():
     # Frozen snapshots from before the hold setting retain their original ends.
     layout_options = dict(vocal_starts=starts, fill_words=fill_words, overlays=overlays,
                           fill_moras=review_fill_moras(review) if karaoke else None,
-                          karaoke=karaoke, hold_ms=review.get('holdMs', 0))
+                          karaoke=karaoke, hold_ms=review.get('holdMs', 0),
+                          fill_lead_ms=review.get('fillLeadMs', 0))
     project_path=args.snapshot.parent/'project.json'
     if project_path.is_symlink() or project_path.exists():
         project_path = project_path.with_name(f'project-{uuid4().hex}.json')

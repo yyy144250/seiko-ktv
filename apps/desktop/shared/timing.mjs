@@ -6,6 +6,14 @@
 /** 默认字幕提前量：300 毫秒。 */
 export const DEFAULT_LEAD_IN_MS = 300;
 export const DEFAULT_HOLD_MS = 600;
+export const DEFAULT_FILL_LEAD_MS = 100;
+
+// 新校对稿显式写入默认值。旧稿没有这个字段，保留原来的同步变色。
+export function fillLeadMs(value = 0) {
+  if (!Number.isInteger(value) || value < 0 || value > 200 || value % 10)
+    throw new Error('变色提前量须为 0–200 毫秒，步长 10 毫秒');
+  return value;
+}
 
 /** 唱完后最多停留的毫秒数。只延长整组字幕的可见时间。 */
 export function holdMs(value = DEFAULT_HOLD_MS) {

@@ -7,6 +7,7 @@
  */
 
 import {readFileSync} from 'node:fs';
+import {clientGuide} from '../electron/client-guide.mjs';
 import {Studio, defaultBase, defaultRoot, runStudioCommand} from '../electron/studio.mjs';
 import {callControl, guiAlive, waitForControl} from './control-client.mjs';
 
@@ -34,6 +35,7 @@ const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.u
 const PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 
 const TOOLS = [
+  {name:'client_guide',description:'读取 seiko 客户端使用说明、制作流程、参数单位和仅可在窗口完成的操作。无需项目，不读取用户数据。',inputSchema:{type:'object',properties:{},additionalProperties:false}},
   {name: 'status', description: '查看项目库或单个项目的当前状态、生成结果和校对问题。', inputSchema: {type: 'object', properties: {project: {type: 'string', description: '项目编号或名称，省略则列出整个库'}}}},
   {name: 'project_list', description: '列出项目和分组文件夹。', inputSchema: {type: 'object', properties: {}}},
   {name: 'project_create', description: '新建项目。可同时导入 MV 和歌词。', inputSchema: {type: 'object', properties: {title: {type: 'string'}, video: {type: 'string'}, lyrics: {type: 'string'}, folder: {type: 'string'}}}},
@@ -51,7 +53,7 @@ const TOOLS = [
       model:{type:'string',enum:ASR_MODELS.map(m=>m.id)}},required:['project']}},
   {name:'review_settings',description:'只传 project 查看当前设置、成片尺寸、可选音轨和校对版本。修改时带上 generationId、revision、patch。仅更新指定设置，保留逐句内容和确认状态。'+previewGuide,
     inputSchema:{type:'object',properties:{project,generationId,revision,patch:settingsSchema},required:['project'],additionalProperties:false}},
-  {name:'review_preview',description:'按已保存时间轴查询某时刻的可见行、假名、倒计时和阶段。upcoming 为提前或配对显示，singing 为演唱区间，finished 为唱完停留或等待同组结束。fillSource 为 mora（精细音拍）、words（沿用词时间）、estimated（估算）或 off。不会分析音频或移动播放头。',
+  {name:'review_preview',description:'按已保存时间轴查询某时刻的可见行、假名、倒计时和阶段。upcoming 为提前或配对显示，singing 为演唱区间，finished 为唱完停留或等待同组结束。fillSource 为 mora（精细音拍）、words（沿用词时间）、estimated（估算）或 off。fillLeadMs 是该句实际变色提前毫秒数，phase 仍按演唱时间计算。不会分析音频或移动播放头。',
     inputSchema:{type:'object',properties:{project,atMs:{type:'integer',minimum:0,description:'相对视频开头的毫秒数，例如 2 分 55 秒为 175000'}},required:['project','atMs']}},
   {name:'review_show',description:'读取校对稿 review、时间问题和未确认数量。project.generation.lines 可查原始候选、对齐警告及读音证据。',inputSchema:{type:'object',properties:{project},required:['project']}},
   {name:'review_apply',description:'保存 review_show 返回的完整 review。保留未修改字段和锁定，不使用项目 revision。局部设置请用 review_settings。',
@@ -103,7 +105,7 @@ async function handle(message) {
       protocolVersion: PROTOCOL_VERSIONS.has(requested) ? requested : '2025-06-18',
       capabilities: {tools: {}},
       serverInfo: {name: 'seiko', version: VERSION},
-      instructions:'先确认项目编号。只改显示效果时读取 review_settings 再提交小范围 patch。校对时间用微秒，提前、停留和预览查询用毫秒。不要替用户确认歌词。'+previewGuide,
+      instructions:'首次使用请先读取 client_guide 了解客户端能力。先确认项目编号。只改显示效果时读取 review_settings 再提交小范围 patch。校对时间用微秒，提前、停留和预览查询用毫秒。不要替用户确认歌词。'+previewGuide,
     }});
     return;
   }
@@ -118,6 +120,10 @@ async function handle(message) {
   }
   if (message.method === 'tools/call') {
     const name = message.params?.name;
+    if(name==='client_guide'){
+      send({jsonrpc:'2.0',id:message.id,result:{content:[{type:'text',text:clientGuide()}]}});
+      return;
+    }
     const command = COMMAND[name];
     if (!command) {
       send({jsonrpc: '2.0', id: message.id, error: {code: -32601, message: '未知工具：' + name}});

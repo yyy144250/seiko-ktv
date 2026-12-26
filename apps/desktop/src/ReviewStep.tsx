@@ -12,10 +12,10 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ReadingEvidence} from './ReadingEvidence';
 import {PreviewPlayer} from './PreviewPlayer';
-import {editReading,readingStatus} from '../shared/reading-edits.mjs';
-import type {GeneratedLine,LayoutPreview,Review,ReviewLine,ReviewMedia,TimingProposal,ReadingReport,ReadingChange,ReadingSummary,MoraReport} from './types';
-import {displayRanges,holdMs,leadInMs} from '../shared/timing.mjs';
-import {countdownEligible,countdownOn,countdownState,karaokeOn,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
+import {applyReadingChoice,canBatchAdopt,readingStatus,type ReadingChoice} from '../shared/reading-edits.mjs';
+import type {GeneratedLine,LayoutPreview,Review,ReviewLine,ReviewMedia,TimingProposal,ReadingReport,ReadingSummary,MoraReport} from './types';
+import {DEFAULT_FILL_LEAD_MS,displayRanges,fillLeadMs,holdMs,leadInMs} from '../shared/timing.mjs';
+import {countdownEligible,countdownOn,countdownState,effectiveFillLeadMs,groupAppearUs,karaokeOn,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
 import {applyTimingProposal,editLine,fixedTime} from '../shared/review-anchors.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {curveProgress,fillPlan,fillProgress,validMora} from '../shared/karaoke-fill.mjs';
@@ -29,9 +29,9 @@ function styleSummary(review:Review) {
   return [
     stageLayout(review)==='pair'?'左右双句':'单句居中',
     review.mode==='ruby'?'汉字上方平假名':'括号平假名',
-    karaokeOn(review)?'渐进变色':'不变色',
+    karaokeOn(review)?(review.fillLeadMs?`变色提前 ${review.fillLeadMs} 毫秒`:'同步变色'):'不变色',
     countdownOn(review)?'倒计时圆点':'无倒计时',
-    leadInMs(review.leadInMs)===0?'不提前':`提前 ${leadInMs(review.leadInMs)/1000} 秒`,
+    leadInMs(review.leadInMs)===0?'字幕不提前':`字幕提前 ${leadInMs(review.leadInMs)/1000} 秒`,
     holdMs(review.holdMs)===0?'唱完即收':`唱完停留 ${holdMs(review.holdMs)/1000} 秒`,
     `${normalizeStyle(review.style).fontSizePx}px`,
     normalizeStyle(review.style).position==='top'?'靠上':normalizeStyle(review.style).position==='middle'?'居中':'靠下',
@@ -69,7 +69,7 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
   const layout=stageLayout(review);
   const style=normalizeStyle(review.style);
   const frame=outputFrame(style, videoWidth, videoHeight);
-  const lead=leadInMs(review.leadInMs), hold=holdMs(review.holdMs);
+  const lead=leadInMs(review.leadInMs), hold=holdMs(review.holdMs), fill=fillLeadMs(review.fillLeadMs);
   function setFrame(id:string){
     const next={...style, frame:id};
     if(id==='custom' && style.frame!=='custom'){
@@ -97,16 +97,17 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
       <label className="stage-field">字幕提前<select id="subtitle-lead-in" disabled={disabled} value={lead} onChange={e=>onChange({...review,leadInMs:Number(e.target.value)})}>
         {delayOptions([0,100,200,300,400,500,800,1000,1500],lead).map(ms=><option key={ms} value={ms}>{ms===0?'不提前':`提前 ${ms/1000} 秒`}{ms===300?'（默认）':''}</option>)}
       </select></label>
+      <label className="stage-field">变色提前量<select id="fill-lead" disabled={disabled||!karaokeOn(review)} value={fill} onChange={e=>onChange({...review,fillLeadMs:Number(e.target.value)})}>
+        {delayOptions([0,50,100,150,200],fill).map(ms=><option key={ms} value={ms}>{ms===0?'同步变色（0 毫秒）':ms+' 毫秒'+(ms===DEFAULT_FILL_LEAD_MS?'（默认）':'')}</option>)}
+      </select></label>
       <label className="stage-field">唱完停留<select id="subtitle-hold" disabled={disabled} value={hold} onChange={e=>onChange({...review,holdMs:Number(e.target.value)})}>
         {delayOptions([0,200,400,600,800,1000,1200,1500],hold).map(ms=><option key={ms} value={ms}>{ms===0?'不延长':ms/1000+' 秒'+(ms===600?'（默认）':'')}</option>)}
       </select></label>
-    </div>
-    <p className="help">每组唱完后保留片刻，下一组出现时立即切换。演唱时间和变色速度不变。</p>
-    <div className="stage-grid">
       <label className="stage-field">试听音轨<select id="listen-track" value={listen} onChange={e=>onListen(e.target.value as typeof listen)}>
         <option value="original">原声</option>{media?.instrumental&&<option value="instrumental">伴奏</option>}{media?.vocals&&<option value="vocals">人声</option>}
       </select></label>
     </div>
+    <p className="help">字幕提前决定文字何时出现。变色提前量只移动高亮，不改演唱时间，最早从这组字幕出现时开始。下一组出现时结束停留。</p>
     <div className="stage-listen"><label htmlFor="preview-volume">音量</label><input id="preview-volume" type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>onVolume(Number(e.target.value))}/><button type="button" onClick={()=>onMuted(!muted)}>{muted?'开启声音':'静音'}</button><span>{position.toFixed(2)} 秒</span></div>
     <div className="stage-grid">
       <label className="stage-field">正文字号 · {style.fontSizePx} px{style.fontSizePx<FONT_SIZE.min?'（旧稿）':''}
@@ -186,15 +187,33 @@ function LayoutOverlay({layout,position,review}:{layout:LayoutPreview;position:n
  * 视频上的字幕层。按 pair layout 决定左右两句或单句；倒计时圆点单独一行，
  * 出现时对应歌词已经显示。
  */
-function StagePreview({review,lines,ranges,position,engineLayout,sizeBasis,durationUs}:{durationUs:number;sizeBasis:number;review:Review;lines:ReviewLine[];ranges:{startUs:number|null;endUs:number|null}[];position:number;engineLayout?:LayoutPreview|null}) {
+function StagePreview({review,lines,ranges,video,engineLayout,sizeBasis,durationUs}:{video:React.RefObject<HTMLVideoElement|null>;durationUs:number;sizeBasis:number;review:Review;lines:ReviewLine[];ranges:{startUs:number|null;endUs:number|null}[];engineLayout?:LayoutPreview|null}) {
+  // 逐帧刷新字幕层，避免让整个编辑器和波形跟着每帧重绘。
+  const [position,setPosition]=useState(0);
+  useEffect(()=>{
+    const v=video.current;
+    if(!v)return;
+    let frame=0;
+    const tick=()=>{
+      setPosition(v.currentTime);
+      if(!v.paused&&!v.ended)frame=requestAnimationFrame(tick);
+    };
+    function update(){cancelAnimationFrame(frame);tick();}
+    const events=['play','pause','seeked','ended','loadedmetadata','emptied'];
+    events.forEach(event=>v.addEventListener(event,update));
+    update();
+    return ()=>{cancelAnimationFrame(frame);events.forEach(event=>v.removeEventListener(event,update));};
+  },[video]);
   const style=normalizeStyle(review.style);
   const layout=stageLayout(review), now=position*1e6;
   const countdown=countdownOn(review);
+  if(engineLayout)return <LayoutOverlay layout={engineLayout} position={position} review={review}/>;
   const shown=visibleIndexes(lines,ranges,now,layout,countdown,{holdMs:review.holdMs,durationUs});
   const dots=countdownState(lines,now,countdown,layout);
-  if(engineLayout)return <LayoutOverlay layout={engineLayout} position={position} review={review}/>;
   if(!shown.length&&!dots)return null;
   const group=pairGroups(lines,layout).find(item=>item.some(index=>shown.includes(index)))||shown;
+  const appear=groupAppearUs(lines,ranges,group,countdown);
+  const fillPosition=(line:ReviewLine)=>position+effectiveFillLeadMs(line.startUs,appear,review.fillLeadMs)/1000;
   const reserveDots=!!dots||(countdown&&countdownEligible(lines,group[0]));
   const paired=group.length===2;
   const left=paired?lines[group[0]]:undefined;
@@ -208,9 +227,9 @@ function StagePreview({review,lines,ranges,position,engineLayout,sizeBasis,durat
   return <div className={'subtitle-overlay pos-'+style.position+(paired?' pair':'')} style={overlayStyle}>
     {reserveDots&&<div className="countdown-row" aria-hidden="true">{dots&&<div className={'countdown-dots '+dots.side}>{Array.from({length:dots.remaining},(_,i)=><i key={i}/>)}</div>}</div>}
     {paired?<>
-      <div className="pair-left">{left&&<LineView line={left} mode={review.mode} karaoke={karaokeOn(review)} position={position} review={review}/>}</div>
-      <div className="pair-right">{right&&<LineView line={right} mode={review.mode} karaoke={karaokeOn(review)} position={position} review={review}/>}</div>
-    </>:single&&<LineView line={single} mode={review.mode} karaoke={karaokeOn(review)} position={position} review={review}/>}
+      <div className="pair-left">{left&&<LineView line={left} mode={review.mode} karaoke={karaokeOn(review)} position={fillPosition(left)} review={review}/>}</div>
+      <div className="pair-right">{right&&<LineView line={right} mode={review.mode} karaoke={karaokeOn(review)} position={fillPosition(right)} review={review}/>}</div>
+    </>:single&&<LineView line={single} mode={review.mode} karaoke={karaokeOn(review)} position={fillPosition(single)} review={review}/>}
   </div>;
 }
 /** 微秒转秒的展示文案；未设置时返回「未设置」。 */
@@ -307,7 +326,8 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
     catch(error) { setEditError((error as Error).message); }
   }
   const preview=proposal?.base===review ? proposal.next : null;
-  const checked=readingPass?.base.generationId===review.generationId&&readingPass.base.revision===review.revision?readingPass:null;
+  // 保存只会推进 revision。每条候选仍需匹配原句、起止时间和当前读音。
+  const checked=readingPass?.base.generationId===review.generationId?readingPass:null;
   const coverage=checked?.report??(readingSummary&&'checked' in readingSummary?readingSummary:null);
   const checkedIds=useMemo(()=>new Set(coverage?.checkedIds),[coverage]);
   const readingDiffs=useMemo(()=>{
@@ -327,19 +347,21 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   },[review,generated,checked]);
   async function checkKana(){
     const report=await onCheckReadings();
-    if(report)setReadingPass({base:review,report});
+    if(!report)return;
+    // 复核会跳过已确认的句子，保留这些句子上仍然有效的候选供手动改选。
+    const heard=new Set(report.checkedIds);
+    const previous=readingDiffs.filter(d=>d.protected&&!heard.has(d.change.id)).map(d=>d.change);
+    setReadingPass({base:review,report:{...report,changes:[...report.changes,...previous]}});
   }
-  function applyKana(changes:ReadingChange[],restore=false){
-    const next=review.lines.map(row=>{
-      if(row.confirmed||row.readingsConfirmed)return row;
-      const updates=changes.filter(c=>c.id===row.id && c.surface===row.surface);
-      if(!updates.length)return row;
-      const readings=updates.reduce((current,c)=>editReading(current,c,restore),row.readings);
-      return readings===row.readings?row:editLine(row,{readings});
-    });
+  function applyKana(choice:ReadingChoice){
+    const next=applyReadingChoice(review.lines,choice);
+    const changed=next.findIndex((row,i)=>row!==review.lines[i]);
+    if(changed<0)return;
     remember();onChange({...review,lines:next});
+    if(choice.kind!=='batch')select(changed,false);
   }
-  const strongChanges=readingDiffs.filter(d=>d.change.strong&&d.change.reason==='supported'&&!d.applied&&!d.protected).map(d=>d.change);
+  const strongChanges=readingDiffs.filter(d=>!d.applied&&(!checked||checkedIds.has(d.change.id))&&
+    canBatchAdopt(review.lines[d.index],d.change)).map(d=>d.change);
   /** 同时跳转视频和试听音轨。 */
   function seek(seconds:number){if(video.current)video.current.currentTime=Math.max(0,Math.min(seconds,duration/1e6));if(audio.current)audio.current.currentTime=Math.max(0,seconds);}
   /** 选中一句；`jump` 为真时跳到该句显示起点。 */
@@ -355,7 +377,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
     const timer=setTimeout(()=>setPlayError('视频画面加载超时。请尝试播放；若仍无画面，请确认素材可正常打开。'),15000);
     return()=>clearTimeout(timer);
   },[frameReady,media?.video]);
-  // 播放中每 50ms 同步位置；循环本句时到达结束时间就跳回显示起点。
+  // 波形与编辑控件每 50ms 同步位置，字幕层单独逐帧刷新。循环本句时到达结束时间就跳回显示起点。
   useEffect(()=>{const timer=setInterval(()=>{const v=video.current;if(!v||v.paused)return;sync();setPosition(v.currentTime);
     if(loop&&ranges[index]?.startUs!==null&&line?.endUs!==null&&line&&v.currentTime>=line.endUs!/1e6)seek(ranges[index].startUs!/1e6);
   },50);return()=>clearInterval(timer);},[loop,index,line?.endUs,ranges[index]?.startUs,audible]);
@@ -398,7 +420,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   // 快捷键：空格播放、I/O 打点、上下切句。输入框内不拦截。
   useEffect(()=>{
     function keydown(e:KeyboardEvent){
-      if(document.fullscreenElement||e.isComposing||e.defaultPrevented)return;
+      if(document.querySelector('dialog[open]')||document.fullscreenElement||e.isComposing||e.defaultPrevented)return;
       if(wide&&e.code==='Escape'&&!e.repeat){toggleWide();return;}
       if(busy)return;
       const typing=e.target instanceof HTMLElement && (e.target.closest('input,textarea,select,[contenteditable]')|| (e.code==='Space'&&e.target.closest('button,video,summary')));
@@ -436,7 +458,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
               onPause={()=>audio.current?.pause()} onSeeked={()=>{sync();if(video.current)setPosition(video.current.currentTime);if(video.current&&!video.current.paused)playAudio();}} onSeeking={()=>{audio.current?.pause();sync();}} onVolumeChange={()=>{const v=video.current;if(!v)return;setVolume(v.volume);if(listen==='original')setMuted(v.muted);else if(!v.muted)v.muted=true;}} onRateChange={()=>{if(audio.current&&video.current)audio.current.playbackRate=video.current.playbackRate;}}
               onTimeUpdate={()=>{const v=video.current;if(!v)return;setPosition(v.currentTime);sync();if(loop&&ranges[index].startUs!==null&&line.endUs!==null&&v.currentTime>=line.endUs/1e6)seek(ranges[index].startUs!/1e6);}}/>
             {(!frameReady||buffering)&&!playError&&<div className="video-loading" role="status">{frameReady?'正在缓冲画面…':'正在加载视频画面…'}</div>}
-            <StagePreview durationUs={duration} sizeBasis={page.width===videoWidth&&page.height===videoHeight?1080:1080*page.height/Math.min(page.width,page.height)} review={review} lines={review.lines} ranges={ranges} position={position} engineLayout={engineLayout}/>
+            <StagePreview durationUs={duration} sizeBasis={page.width===videoWidth&&page.height===videoHeight?1080:1080*page.height/Math.min(page.width,page.height)} review={review} lines={review.lines} ranges={ranges} video={video} engineLayout={engineLayout}/>
           </PreviewPlayer>
           <audio ref={audio} src={audible} preload="metadata" onError={()=>setPlayError('生成音轨读取失败，请检查产物是否仍存在')}/>
           {playError&&<p role="alert" className="warning">{playError}</p>}
@@ -481,13 +503,20 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
             <p className="help" role="status">{coverage
               ? (checked?'本次':'生成时')+'已听取 '+coverage.checked+' 句，当前已采用 '+readingDiffs.filter(d=>d.applied).length+' 处读音修改。'
               : readingSummary&&'error' in readingSummary?'生成时核对失败，已保留词典读音。':'使用本地模型听取已有时间的句子。'}
-              {dirty?'保存后可重新核对。':'已确认的读音不会被改动。'}</p>
+              {dirty&&'保存后可重新核对。'}
+              {readingDiffs.some(d=>d.protected)&&'批量采用会跳过已确认的读音。单独改用或还原后，请重新确认该句读音。'}</p>
             {coverage&&!readingDiffs.length&&<p className="help">{coverage.checked?'未找到能可靠定位的读音差异，仍请听音确认。':'没有可核对的日语注音，请检查演唱时间与确认状态。'}</p>}
-            {strongChanges.length>0&&<button disabled={busy} onClick={()=>applyKana(strongChanges)}>采用 {strongChanges.length} 处高可信候选</button>}
+            {strongChanges.length>0&&<button disabled={busy} onClick={()=>applyKana({kind:'batch',changes:strongChanges})}>采用 {strongChanges.length} 处高可信候选</button>}
             {!!readingDiffs.length&&<div className="kana-diffs">{readingDiffs.map(({change:c,index:i,applied,protected:locked})=>
               <div key={c.id+'-'+c.start}>
                 <div><button className="text-button" onClick={()=>select(i)}>第 {i+1} 句 · {c.word}　{c.before} → {c.reading}</button><ReadingEvidence change={c}/></div>
-                {locked?<small>已确认</small>:c.retain&&!applied?<small>保留原读音</small>:<button disabled={busy} onClick={()=>applyKana([c],applied)}>{applied?'已采用 · 还原':'采用'}</button>}
+                <div className="kana-action">
+                  {checked&&!checkedIds.has(c.id)&&<small>上次候选</small>}
+                  {(locked||applied)&&<small>{[applied&&'已采用',locked&&'已确认'].filter(Boolean).join(' · ')}</small>}
+                  <button disabled={busy} onClick={()=>applyKana({kind:applied?'restore':'adopt',change:c})}>
+                    {applied?'还原':locked?'改用候选':c.retain?'仍要采用':'采用'}
+                  </button>
+                </div>
               </div>)}</div>}
           </section>
           <div hidden={wide&&tool!=='timeline'}>

@@ -21,7 +21,7 @@
  *   因此不能在模块顶层 await app.whenReady()。
  */
 
-import { app, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
+import { app, clipboard, nativeImage, BrowserWindow, ipcMain, dialog, safeStorage, shell, Menu, protocol } from 'electron';
 import { readFile, writeFile, mkdir, stat, copyFile } from 'node:fs/promises';
 import { mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
@@ -29,6 +29,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runPython as executePython } from './python-runner.mjs';
 import { moraProposal, generateArtifacts, generationOptions, publicGeneration, hashFile, transcriptionCacheArgs } from './generation.mjs';
+import {clientGuide} from './client-guide.mjs';
 import {checkAudioReadings} from './reading-check.mjs';
 import {installPreviewPermissions} from './preview-permissions.mjs';
 import {generateBatch} from './batch-generation.mjs';
@@ -152,7 +153,7 @@ function transaction(fn) {
  * - 只接受本窗口、主 frame、且 URL 必须是本地 ui/index.html。
  * - 防止其它页面、iframe 或被导航走的文档调用主进程能力。
  */
-const AGENT_READONLY = new Set(['workspace:load', 'workspace:dirty', 'library:list', 'job:cancel', 'review:media', 'generation:reveal', 'review:reveal-export', 'cache:info']);
+const AGENT_READONLY = new Set(['guide:copy', 'workspace:load', 'workspace:dirty', 'library:list', 'job:cancel', 'review:media', 'generation:reveal', 'review:reveal-export', 'cache:info']);
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, value) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== uiUrl) throw new Error('非法窗口请求');
@@ -333,6 +334,8 @@ window.webContents.on('will-prevent-unload', event => {
 
 // —— IPC：workspace:load ——
 // 返回当前公开 state。UI 启动或重新载入时调用。无输入。
+// The renderer can only copy the bundled manual, never read the system clipboard.
+handle('guide:copy', () => { clipboard.writeText(clientGuide()); return true; });
 handle('workspace:load', publicState);
 handle('recovery:acknowledge', input => transaction(()=>{
   if (blockingTask() || !input.projectId || input.projectId !== state.projectId) throw new Error('请先打开当前项目并等待任务完成');

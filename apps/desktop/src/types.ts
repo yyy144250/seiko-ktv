@@ -61,7 +61,7 @@ export type ReviewLine = {mora?:import('../shared/karaoke-fill.mjs').MoraTiming;
  * 校对草稿。`karaoke`/`countdown` 缺省视为开启；`layout` 缺省为左右双句。
  * `revision` 是乐观锁，保存时交给主进程。
  */
-export type Review = {moraEnabled?:boolean;karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;holdMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
+export type Review = {moraEnabled?:boolean;karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;fillLeadMs?:number;holdMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
 /** 校对预览可用的媒体 URL：原视频、伴奏、人声。 */
 export type ReviewMedia = {video:string;instrumental?:string;vocals?:string};
 /** 最近一次导出记录，用于判断成片是否对应当前校对 revision。 */
@@ -81,6 +81,7 @@ export type ProfileInput = {id?: string; name: string; baseUrl: string; model: s
 export interface KanaAPI {
   platform: string;
   fileManager: string;
+  copyClientGuide():Promise<Result<boolean>>;
   library():Promise<Result<{root:string;items:SongCard[];folders:SongFolder[]}>>;
   project(value:{action:LibraryAction;id?:string;name?:string;folder?:string|null}):Promise<Result<void>>;
   load(): Promise<Result<Workspace>>;

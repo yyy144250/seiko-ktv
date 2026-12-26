@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('kana', {
   // 渲染进程没有 process.platform 的完整 Node 环境时，仍需要知道当前是 Windows 还是 macOS，
   // 以便把「在文件管理器中显示」写成资源管理器或 Finder。
   platform: process.platform,
+  copyClientGuide: () => ipcRenderer.invoke('guide:copy'),
   fileManager: process.platform === 'win32' ? '文件资源管理器' : 'Finder',
 
   // —— 项目库 ——

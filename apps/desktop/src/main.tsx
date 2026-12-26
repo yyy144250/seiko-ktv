@@ -22,6 +22,7 @@ import './style.css';
 import './workflow.css';
 import './studio.css';
 import {Library} from './Library';
+import {ClientGuide} from './ClientGuide';
 import {Brand} from './Brand';
 import {ASR_MODELS, DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
 
@@ -461,7 +462,7 @@ function App({back}:{back:()=>void}) {
       <div className="build-label">开发预览 {__APP_VERSION__}</div>
     </aside>
     <main>
-      <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="status">{api ? '桌面模式' : '浏览器界面预览'}</div></header>
+      <header><div className="breadcrumb">工作室 <span>/</span> {page === 'settings' ? '模型设置' : workflowLabels[page]}</div><div className="location"><ClientGuide/><div className="status">{api ? '桌面模式' : '浏览器界面预览'}</div></div></header>
       {!api && <div className="preview-note">此页面用于预览交互。桌面应用支持本机保存、密钥保护和实际模型调用。</div>}
       {agentStatus?.active && <div role="status" className="notice">{agentStatus.message || 'AI 正在操作当前项目'}。完成后界面会自动刷新。</div>}
       {workspace.recoveredFromBackup && <div className="recovery-banner" role="status">

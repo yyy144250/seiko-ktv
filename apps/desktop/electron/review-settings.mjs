@@ -1,7 +1,7 @@
 /** CLI and MCP share the same field definitions and patch validation. */
 import {FONT_SIZE, linkedRubySize, FRAME_PRESETS, normalizeStyle, outputFrame} from '../shared/style.mjs';
-import {DEFAULT_LEAD_IN_MS, DEFAULT_HOLD_MS, displayRanges} from '../shared/timing.mjs';
-import {countdownState, visibleIndexes} from '../shared/karaoke.mjs';
+import {DEFAULT_LEAD_IN_MS, DEFAULT_HOLD_MS, DEFAULT_FILL_LEAD_MS, displayRanges} from '../shared/timing.mjs';
+import {countdownState, effectiveFillLeadMs, groupAppearUs, visibleIndexes} from '../shared/karaoke.mjs';
 import {fillPlan} from '../shared/karaoke-fill.mjs';
 import {validateReview} from './review.mjs';
 
@@ -14,6 +14,7 @@ const frameSize = {...integer('自定义画幅的偶数像素值',480,3840), mul
 
 export const settingsSchema = fields({
   leadInMs: {...integer('提前显示的毫秒数，受上一句结束时间限制，不移动填色起点',0,1500), default:DEFAULT_LEAD_IN_MS},
+  fillLeadMs: {...integer('渐进变色提前量，单位毫秒。仅平移高亮，最早从本组出现时开始。旧稿缺省为 0',0,200),multipleOf:10,default:DEFAULT_FILL_LEAD_MS},
   holdMs: {...integer('整组唱完后最多停留的毫秒数，下一组出现即切换，0 表示立即收起',0,1500), default:DEFAULT_HOLD_MS},
   layout: choice('左右双句或单句居中。双句仍尊重段落、间奏和 pairWithNext', ['pair','single']),
   mode: choice('汉字上方注音或括号注音', ['ruby','parentheses']),
@@ -37,7 +38,7 @@ export const settingsSchema = fields({
   }),
 });
 
-export const previewGuide = '大屏预览（T）、全屏（聚焦播放器后按 F）、循环、试听音轨和音量只在窗口内生效。不要用画幅模拟大屏。提前和停留影响预览、ASS 和 MP4，SRT 保留演唱时间。';
+export const previewGuide = '大屏预览（T）、全屏（聚焦播放器后按 F）、循环、试听音轨和音量只在窗口内生效。不要用画幅模拟大屏。字幕提前、变色提前和停留影响预览、ASS 和 MP4，SRT 保留演唱时间。';
 
 function validatePatch(value, schema, name='patch') {
   if (schema.type==='object') {
@@ -51,7 +52,7 @@ function validatePatch(value, schema, name='patch') {
   }
   if (schema.type==='integer') {
     if (!Number.isInteger(value) || value<schema.minimum || value>schema.maximum || value%(schema.multipleOf||1)!==0)
-      throw new Error(name+' 须为 '+schema.minimum+'–'+schema.maximum+(schema.multipleOf?' 的偶数':' 的整数'));
+      throw new Error(name+' 须为 '+schema.minimum+'–'+schema.maximum+' 的整数'+(schema.multipleOf?'，步长 '+schema.multipleOf:''));
   } else if (typeof value!==schema.type || (schema.enum && !schema.enum.includes(value)) ||
              (schema.pattern && !new RegExp(schema.pattern).test(value))) {
     throw new Error(name+' 设置无效，'+schema.description);
@@ -89,13 +90,16 @@ export function previewAt(review, durationUs, atMs) {
   if (!Number.isSafeInteger(atMs) || atMs<0 || atMs*1000>durationUs) throw new Error('atMs 须为视频范围内的整数毫秒');
   const {lines,layout,countdown,leadInMs,holdMs}=review;
   const position=atMs*1000;
-  const shown=visibleIndexes(lines,displayRanges(lines,leadInMs),position,layout,countdown,{holdMs,durationUs});
+  const ranges=displayRanges(lines,leadInMs);
+  const shown=visibleIndexes(lines,ranges,position,layout,countdown,{holdMs,durationUs});
+  const appear=shown.length ? groupAppearUs(lines,ranges,shown,countdown) : null;
   return {generationId:review.generationId,revision:review.revision,atMs,
     countdown:countdownState(lines,position,countdown,layout),
     visible:shown.map(i=>{
       const {id,surface,startUs,endUs,readings}=lines[i];
       const phase=startUs==null||endUs==null?'untimed':position<startUs?'upcoming':position<endUs?'singing':'finished';
       const fillSource = review.karaoke===false ? 'off' : fillPlan(lines[i],review.moraEnabled!==false).source;
-      return {line:i+1,id,surface,readings,startUs,endUs,phase,fillSource};
+      const fillLeadMs = fillSource==='off' ? 0 : effectiveFillLeadMs(startUs,appear,review.fillLeadMs);
+      return {line:i+1,id,surface,readings,startUs,endUs,phase,fillSource,fillLeadMs};
     })};
 }

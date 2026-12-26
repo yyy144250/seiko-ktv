@@ -139,7 +139,9 @@
 .kana-diffs{max-height:185px;overflow:auto}
 .kana-diffs>div{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .kana-diffs .text-button{white-space:normal;text-align:left;padding-left:0;min-width:0}
-.kana-diffs button:last-child{flex-shrink:0}
+.kana-diffs>div>div:first-child{min-width:0;overflow-wrap:anywhere}
+.kana-action{display:flex;flex:none;flex-direction:column;align-items:flex-end;gap:3px}
+.kana-action small{font-size:12px;color:var(--muted)}
 .mora-panel{margin:14px 0;padding:14px 16px;border-radius:16px;background:#fff6fa;border:1px solid var(--line);font-size:13px}
 .mora-panel .field-row{flex-wrap:wrap;gap:8px}
 .mora-panel button{padding:8px 12px;font-size:12px}

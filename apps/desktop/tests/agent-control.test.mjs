@@ -105,7 +105,7 @@ test('settings update only the requested fields and reject stale, locked or inva
   const base=await tempBase();
   const {studio,project,review}=await reviewFixture(base);
   const args={project,generationId:review.generationId,revision:review.revision};
-  for(const patch of [{},{style:{}},{layout:'wrong'},{holdMs:1600},{countdown:'false'},{lines:[]},
+  for(const patch of [{},{style:{}},{layout:'wrong'},{holdMs:1600},{fillLeadMs:15},{fillLeadMs:210},{countdown:'false'},{lines:[]},
     {style:{frame:'custom',frameHeight:901}},{style:{frameHeight:900}},{style:{fontSizePx:47}},{style:{fontSizePx:145}},
     {style:{rubyColor:'red'}},{audio:'instrumental'},{wide:true}])
     await assert.rejects(runStudioCommand(studio,'review.settings',{...args,patch}));
@@ -168,6 +168,14 @@ test('mcp initialize, lists tools, and can read status', async t => {
   assert.match(status.result.content[0].text, /"projects": 0/);
   const tools=Object.fromEntries(listed.result.tools.map(tool=>[tool.name,tool]));
   assert.equal(tools.review_settings.inputSchema.properties.patch.properties.holdMs.default,600);
+  assert.equal(tools.review_settings.inputSchema.properties.patch.properties.fillLeadMs.default,100);
+  assert.match(initialized.result.instructions,/client_guide/);
+  child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:10,method:'tools/call',params:{name:'client_guide',arguments:{}}})+'\n');
+  const guide=(await waitFor(10)).result.content[0].text;
+  const cliGuide=await runNode([cli,'guide'],{KANA_DESKTOP_DATA:base});
+  assert.equal(JSON.parse(cliGuide.stdout).value.guide,guide);
+  for(const key of Object.keys(tools))assert.ok(guide.includes(key),key);
+  assert.match(guide,/fillLeadMs/);
   assert.equal(tools.generate.inputSchema.properties.smartAlignment.type,'boolean');
   const {project}=await reviewFixture(base);
   async function call(id,name,args){
@@ -179,8 +187,13 @@ test('mcp initialize, lists tools, and can read status', async t => {
   const {generationId,revision}=await call(4,'review_settings',{});
   const before=await call(5,'review_preview',{atMs:6850});
   assert.deepEqual(before.visible,[]);
-  const changed=await call(6,'review_settings',{generationId,revision,patch:{holdMs:800,style:{position:'top'}}});
+  const changed=await call(6,'review_settings',{generationId,revision,patch:{holdMs:800,fillLeadMs:150,style:{position:'top'}}});
   assert.equal(changed.settings.style.position,'top');
+  assert.equal(changed.settings.fillLeadMs,150);
+  const upcoming=(await call(9,'review_preview',{atMs:4050})).visible[0];
+  assert.equal(upcoming.phase,'upcoming');
+  assert.equal(upcoming.fillLeadMs,150);
+  assert.equal(upcoming.startUs,4100000);
   assert.equal(changed.revision,revision+1);
   assert.equal((await call(7,'review_preview',{atMs:6850})).visible[0].phase,'finished');
   assert.equal((await call(8,'review_preview',{atMs:2000})).countdown.remaining,3);

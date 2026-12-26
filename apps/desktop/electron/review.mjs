@@ -18,7 +18,7 @@ import { protectedLine, validateAnchors } from '../shared/review-anchors.mjs';
 import { editReading } from '../shared/reading-edits.mjs';
 import { cleanText } from './domain.mjs';
 import { sameGenerationInput } from './generation.mjs';
-import { holdMs, leadInMs } from '../shared/timing.mjs';
+import { DEFAULT_FILL_LEAD_MS, fillLeadMs, holdMs, leadInMs } from '../shared/timing.mjs';
 import { normalizeStyle, styleMissing } from '../shared/style.mjs';
 
 function copyWords(words) {
@@ -75,13 +75,13 @@ export function openReview(state, id) {
     const karaoke = typeof existing.karaoke === 'boolean' ? existing.karaoke : true;
     const style = normalizeStyle(existing.style);
     const showRomaji = existing.showRomaji === true, showTranslation = existing.showTranslation === true, showChorus = existing.showChorus === true;
-    const migrated = existing.leadInMs === undefined || existing.holdMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
+    const migrated = existing.fillLeadMs === undefined || existing.leadInMs === undefined || existing.holdMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
       || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined
       || existing.style?.frame === undefined || existing.style?.frameWidth === undefined || existing.style?.frameHeight === undefined;
-    return {...existing, moraEnabled:existing.moraEnabled!==false, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
+    return {...existing, fillLeadMs:fillLeadMs(existing.fillLeadMs), moraEnabled:existing.moraEnabled!==false, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
       revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, moraEnabled:true, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
+  return {generationId:id, revision:0, fillLeadMs:DEFAULT_FILL_LEAD_MS, moraEnabled:true, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
     style:normalizeStyle(), showRomaji:false, showTranslation:false, showChorus:false,
     audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
@@ -166,6 +166,7 @@ export function validateReview(state, input) {
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
   return {generationId:generation.id,revision:input.revision+1,mode:input.mode,moraEnabled:input.moraEnabled!==false,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
+    fillLeadMs:fillLeadMs(input.fillLeadMs===undefined?state.review.fillLeadMs:input.fillLeadMs),
     style, showRomaji:input.showRomaji===true, showTranslation:input.showTranslation===true, showChorus:input.showChorus===true, lines};
 }
 
@@ -217,7 +218,7 @@ export function requireExportable(state,input) {
   if(invalid) throw new Error('仍有缺失、越界或重叠的时间，请返回校对修正');
   if(review.lines.some(l=>!l.confirmed) && input.allowUnreviewed!==true) throw new Error('还有未确认的句子，请逐句确认或明确选择使用未校对候选');
   // CLI exports can freeze a legacy review before the editor opens it.
-  return {...review,holdMs:holdMs(review.holdMs)};
+  return {...review,fillLeadMs:fillLeadMs(review.fillLeadMs),holdMs:holdMs(review.holdMs)};
 }
 
 // 重新生成相同输入时按原始出现次序映射来源，重复歌词不能按正文查找。
