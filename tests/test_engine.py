@@ -142,8 +142,8 @@ def test_pair_layout_and_countdown(project,tmp_path):
     project["lines"][1]["paragraphBreakBefore"]=True
     path.write_text(json.dumps(project))
     section, _, _ = build_layout(path)
-    assert [item["lineId"] for item in section["countdowns"]]==[project["lines"][0]["id"], "line-next"]
-    assert section["cues"][1]["visibleStartUs"]==6_500_000
+    assert [item["lineId"] for item in section["countdowns"]]==[project["lines"][0]["id"]]
+    assert section["cues"][1]["visibleStartUs"]==8_500_000
     for cue in layout["cues"]:
         for run in cue["runs"]:
             x,y,w,h=run["bounds"]
@@ -238,3 +238,53 @@ def test_failed_asset_hash(project,tmp_path):
     file=tmp_path/"input";file.write_bytes(b"changed")
     asset=copy.deepcopy(project["assets"][0]);asset.update(location={"kind":"external","path":str(file)},byteSize=7)
     with pytest.raises(EngineError,match="changed"):resolve_asset(tmp_path/"project.json",asset)
+
+
+@pytest.mark.parametrize("position", ["top", "middle", "bottom"])
+def test_opening_dots_clear_ruby_without_karaoke(project, tmp_path, position):
+    font = resource_root()/"resources/fonts/NotoSansCJKjp-Regular.otf"
+    project["assets"][1].update(location={"kind": "external", "path": str(font)},
+                                byteSize=font.stat().st_size, sha256=digest(font))
+    project["style"].update(layout="pair", countdown=True, position=position, safeMarginYPx=24)
+    project["cues"][0].update(startUs=2_100_000, endUs=5_000_000)
+    path = tmp_path/"project.json"
+    path.write_text(json.dumps(project))
+    layout, script, _ = build_layout(path, vocal_starts={"line-demo": 2_400_000}, karaoke=False)
+    dots, = layout["countdowns"]
+    assert (dots["startUs"], dots["endUs"], dots["dots"]) == (400_000, 2_400_000, 2)
+    runs = layout["cues"][0]["runs"]
+    assert dots["y"] >= dots["border"]
+    assert dots["y"]+2*dots["radius"]+dots["border"] < min(run["bounds"][1] for run in runs)
+    assert all("fillCs" not in run for run in runs)
+    assert r"\kf" not in script and r"\p1" in script
+    project["cues"][0]["startUs"] = 1_699_999
+    path.write_text(json.dumps(project))
+    assert not build_layout(path, vocal_starts={"line-demo": 1_999_999})[0]["countdowns"]
+    project["style"]["countdown"] = False
+    path.write_text(json.dumps(project))
+    assert not build_layout(path, vocal_starts={"line-demo": 2_400_000})[0]["countdowns"]
+
+
+def test_hold_extends_visible_group_only_and_respects_lead_in_and_video_end(project, tmp_path):
+    font = resource_root()/"resources/fonts/NotoSansCJKjp-Regular.otf"
+    project["assets"][1].update(location={"kind":"external","path":str(font)}, byteSize=font.stat().st_size, sha256=digest(font))
+    project["style"].update(layout="pair", countdown=False)
+    project["cues"][0].update(startUs=1_000_000, endUs=2_000_000)
+    for i, (start, end) in enumerate([(2_400_000, 5_000_000), (5_080_000, 9_800_000)], 1):
+        identity = f"line-extra-{i}"
+        project["lines"].append(dict(project["lines"][0], id=identity, order=i, surface="朝", readings=[], paragraphBreakBefore=False))
+        project["cues"].append(dict(project["cues"][0], id=f"cue-extra-{i}", lineId=identity, startUs=start, endUs=end))
+    path = tmp_path/"project.json"
+    path.write_text(json.dumps(project))
+    starts = {c["lineId"]:c["startUs"]+300_000 for c in project["cues"]}
+    original, _, _ = build_layout(path, vocal_starts=starts)
+    held, script, _ = build_layout(path, vocal_starts=starts, hold_ms=600)
+    assert [c["visibleEndUs"] for c in original["cues"]] == [5_000_000, 5_000_000, 9_800_000]
+    assert [c["visibleEndUs"] for c in held["cues"]] == [5_080_000, 5_080_000, 10_000_000]
+    for old, new in zip(original["cues"], held["cues"], strict=True):
+        assert dict(old, visibleEndUs=new["visibleEndUs"]) == new
+    assert "0:00:05.00,0:00:05.08" in script
+    assert "0:00:09.80,0:00:10.00" in script
+    for invalid in (-1, 1501, True, .5, "100"):
+        with pytest.raises(ValueError, match="hold"):
+            build_layout(path, hold_ms=invalid)

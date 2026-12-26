@@ -13,9 +13,11 @@
  *   不能切在组合字符中间。
  */
 
+import { protectedLine, validateAnchors } from '../shared/review-anchors.mjs';
+import { editReading } from '../shared/reading-edits.mjs';
 import { cleanText } from './domain.mjs';
 import { sameGenerationInput } from './generation.mjs';
-import { leadInMs } from '../shared/timing.mjs';
+import { holdMs, leadInMs } from '../shared/timing.mjs';
 import { normalizeStyle, styleMissing } from '../shared/style.mjs';
 
 function copyWords(words) {
@@ -72,13 +74,13 @@ export function openReview(state, id) {
     const karaoke = typeof existing.karaoke === 'boolean' ? existing.karaoke : true;
     const style = normalizeStyle(existing.style);
     const showRomaji = existing.showRomaji === true, showTranslation = existing.showTranslation === true, showChorus = existing.showChorus === true;
-    const migrated = existing.leadInMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
+    const migrated = existing.leadInMs === undefined || existing.holdMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
       || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined
       || existing.style?.frame === undefined || existing.style?.frameWidth === undefined || existing.style?.frameHeight === undefined;
-    return {...existing, leadInMs:leadInMs(existing.leadInMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
+    return {...existing, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
       revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),
+  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
     style:normalizeStyle(), showRomaji:false, showTranslation:false, showChorus:false,
     audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
@@ -118,6 +120,7 @@ export function validateReview(state, input) {
   if (input.showChorus !== undefined && typeof input.showChorus !== 'boolean') throw new Error('合唱显示设置无效');
   if (input.audio==='instrumental' && !generation.artifacts.some(a=>a.name==='instrumental.wav')) throw new Error('这次任务尚未生成伴奏');
   if (!Array.isArray(input.lines) || input.lines.length > 2000) throw new Error('校对最多支持 2000 行');
+  validateAnchors(input.lines, state.video.metadata.durationUs, state.review.lines);
   const ids=new Set(), originalIds=new Set(generation.lines.map(l=>l.id));
   const lines = input.lines.map((line,i)=>{
     if (typeof line.id!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(line.id) || ids.has(line.id)) throw new Error('校对行 ID 无效或重复');
@@ -142,19 +145,23 @@ export function validateReview(state, input) {
       return {start:r.start,end:r.end,reading};
     });
     const original = generation.lines.find(item => item.id === (line.sourceIds?.[0] || line.id));
-    const words = surface === original?.surface ? copyWords(line.words || original?.timing?.words) : undefined;
+    const originalTimes = line.startUs === original?.timing?.startUs && line.endUs === original?.timing?.endUs;
+    const words = copyWords(line.words ?? (originalTimes && surface === original?.surface ? original?.timing?.words : undefined));
     const translation = optionalText(line.translation, 2000);
     const chorus = optionalText(line.chorus, 2000);
     const romaji = optionalText(line.romaji, 2000);
     const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,pairWithNext:i<input.lines.length-1&&line.pairWithNext!==false,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true,
       ...(words?{words}:{}),...(translation?{translation}:{}),...(chorus?{chorus}:{}),...(romaji?{romaji}:{})};
+    for (const key of ['startLocked','endLocked','textConfirmed','readingsConfirmed','timingConfirmed']) {
+      if (line[key] !== undefined) value[key] = line[key];
+    }
     // A changed row cannot carry an old confirmation unless the caller explicitly
     // confirms the new values in the same save (the UI clears it on every edit).
     // confirmed 只认本次提交的 true；UI 在编辑时会清掉确认，避免「改了词还显示已确认」。
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
     style, showRomaji:input.showRomaji===true, showTranslation:input.showTranslation===true, showChorus:input.showChorus===true, lines};
 }
 
@@ -205,5 +212,83 @@ export function requireExportable(state,input) {
   const invalid=reviewIssues(review,state.video.metadata.durationUs).find(x=>x.messages.length);
   if(invalid) throw new Error('仍有缺失、越界或重叠的时间，请返回校对修正');
   if(review.lines.some(l=>!l.confirmed) && input.allowUnreviewed!==true) throw new Error('还有未确认的句子，请逐句确认或明确选择使用未校对候选');
-  return review;
+  // CLI exports can freeze a legacy review before the editor opens it.
+  return {...review,holdMs:holdMs(review.holdMs)};
+}
+
+// 重新生成相同输入时按原始出现次序映射来源，重复歌词不能按正文查找。
+// 有人工确认、读音修改或锁定时保留校对稿，重新生成后仅同步未编辑行的可靠修正。
+function changedReadings(row, original = []) {
+  return original.length !== row.readings.length || original.some((span, index) =>
+    ['start', 'end', 'reading'].some(key => span[key] !== row.readings[index][key]));
+}
+
+export function protectedReview(state) {
+  const generation = state.generation;
+  if (!generation) return null;
+  const review = state.review?.generationId === generation.id ? state.review : state.reviewHistory?.[generation.id];
+  if (!review) return null;
+  const byId = new Map(generation.lines.map(row => [row.id, row.readings || []]));
+  if (!review.lines.some(row => protectedLine(row) || changedReadings(row,byId.get(row.id)))) return null;
+  if (!sameGenerationInput(generation, state.video, state.text)
+      || (generation.videoSha256 && generation.videoSha256 !== state.video.metadata.sha256))
+    throw Object.assign(new Error('输入已改变，无法安全沿用已修改读音、确认或锁定的校对稿。请在桌面端核对后重新生成。'),
+      {code:'PROTECTED_INPUT_CHANGED'});
+  return {review:structuredClone(review), lines:generation.lines};
+}
+
+function refreshUntouched(review, previous, generation) {
+  if (generation.status!=='needs-review' || review.lines.length!==previous.length ||
+      review.lines.some((row,i)=>row.id!==previous[i].id || row.surface!==previous[i].surface)) return review.lines;
+  const updated=review.lines.map((row,i)=>{
+    const old=previous[i], next=generation.lines[i], timing=next.timing;
+    if (protectedLine(row) || !timing?.valid || row.startUs!==old.timing?.startUs ||
+        row.endUs!==old.timing?.endUs || changedReadings(row,old.readings)) return row;
+    // Switching alignment modes can fix the end of a drifted block on the
+    // first pass, while the preceding shared window still needs a retry.
+    const recovered=timing.recovered || (old.timing?.issues?.includes('outside-coarse-window') &&
+      generation.alignmentReport?.mode==='global-repaired' &&
+      !timing.issues.some(issue=>['outside-coarse-window','low-confidence','unmatched-lyric','long-token-gap','zero-duration-token'].includes(issue)));
+    if (!recovered && (row.startUs!==timing.startUs || row.endUs!==timing.endUs)) return row;
+    const readings=(next.readingChanges??[]).reduce((current,c)=>
+      c.strong && c.reason==='supported' ? editReading(current,c) : current,row.readings);
+    return {...row,readings,...(recovered ?
+      {startUs:timing.startUs,endUs:timing.endUs,words:copyWords(timing.words)} : {})};
+  });
+  // Never move a repaired phrase across a neighbouring manual edit.
+  let end=0;
+  for (const row of updated) {
+    if (row.startUs!=null && row.startUs<end) return review.lines;
+    if (row.endUs!=null) end=row.endUs;
+  }
+  return updated;
+}
+
+export function rebaseReview(snapshot, generation) {
+  if (!snapshot) return null;
+  const {review, lines} = snapshot;
+  if (lines.length !== generation.lines.length || lines.some((line, i) => line.surface !== generation.lines[i].surface))
+    throw new Error('歌词顺序发生变化，无法沿用已锁定的校对稿');
+  const mapping = new Map(lines.map((line,i) => [line.id, generation.lines[i].id]));
+  const audio = generation.artifacts.some(a => a.name === 'instrumental.wav') ? review.audio : 'original';
+  return {...review, generationId:generation.id, revision:review.revision+1, audio,
+    lines:refreshUntouched(review,lines,generation).map(line => {
+      const sourceIds = (line.sourceIds || [line.id]).map(id => mapping.get(id));
+      if (sourceIds.some(id => !id)) throw new Error('无法追溯校对行来源');
+      return {...line, id:mapping.get(line.id) || line.id, sourceIds};
+    })};
+}
+
+// 首次写入 running 时同步留存映射后的校对稿，进程中断后批处理仍能识别保护标记。
+export function publishReview(state, snapshot, generation) {
+  if (state.review) state.reviewHistory = {...state.reviewHistory, [state.review.generationId]:state.review};
+  const first = state.generation?.id !== generation.id;
+  if (generation.status === 'running') {
+    if (snapshot && first) state.reviewHistory = {...state.reviewHistory, [generation.id]:rebaseReview(snapshot, generation)};
+    state.review = null;
+  } else {
+    state.review = rebaseReview(snapshot, generation);
+    if (state.review) state.reviewHistory = {...state.reviewHistory, [generation.id]:state.review};
+  }
+  state.generation = generation;
 }

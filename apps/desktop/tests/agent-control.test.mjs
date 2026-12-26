@@ -3,12 +3,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {mkdtemp} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {Studio, publicSong, runStudioCommand} from '../electron/studio.mjs';
+import {Studio, publicSong, runStudioCommand, textDigest} from '../electron/studio.mjs';
 import {startControlServer} from '../electron/control.mjs';
 import {callControl, guiAlive, waitForControl} from '../cli/control-client.mjs';
 import {blank} from '../electron/library.mjs';
@@ -85,13 +86,56 @@ test('cli prints JSON for status and project create', async () => {
   assert.equal(JSON.parse(missing.stderr).ok, false);
 });
 
-test('mcp initialize, lists tools, and can read status', async () => {
+async function reviewFixture(base) {
+  const studio = new Studio({base});
+  const song = await studio.create({title:'预览',lyrics:'青い空'});
+  const {folder,state} = await studio.load(song.id);
+  state.video = {id:'video',name:'a.mp4',path:path.join(base,'a.mp4'),metadata:{durationUs:12000000,width:1280,height:720}};
+  state.generation = {id:randomUUID(),status:'needs-review',videoId:'video',textDigest:textDigest(state.text),
+    artifacts:[],lines:[{id:'line',surface:state.text,readings:[{start:0,end:1,reading:'あお'}],
+      timing:{startUs:4100000,endUs:6100000,words:[{text:state.text,startUs:4100000,endUs:6100000}]}}]};
+  await studio.save(folder,state);
+  const {review} = await studio.reviewShow(song.id);
+  Object.assign(review.lines[0],{confirmed:true,startLocked:true,readingsConfirmed:true});
+  const saved = await studio.reviewApply(song.id,review);
+  return {studio,project:song.id,review:saved.review};
+}
+
+test('settings update only the requested fields and reject stale, locked or invalid input',async()=>{
+  const base=await tempBase();
+  const {studio,project,review}=await reviewFixture(base);
+  const args={project,generationId:review.generationId,revision:review.revision};
+  for(const patch of [{},{style:{}},{layout:'wrong'},{holdMs:1600},{countdown:'false'},{lines:[]},
+    {style:{frame:'custom',frameHeight:901}},{style:{frameHeight:900}},{style:{fontSizePx:99}},
+    {style:{rubyColor:'red'}},{audio:'instrumental'},{wide:true}])
+    await assert.rejects(runStudioCommand(studio,'review.settings',{...args,patch}));
+  const patch={holdMs:800,countdown:false,style:{frame:'custom',frameWidth:1280,frameHeight:960,fontSizePx:70}};
+  await assert.rejects(studio.reviewSettings(project,{...args,patch,generationId:'other'}),/版本/);
+  const changed=await runStudioCommand(studio,'review.settings',{...args,patch});
+  assert.deepEqual(changed.framePixels,{width:1280,height:960});
+  assert.equal(changed.settings.style.rubySizePx,33);
+  assert.equal(changed.settings.style.textColor,review.style.textColor);
+  assert.equal(changed.revision,review.revision+1);
+  assert.deepEqual((await studio.reviewShow(project)).review.lines,review.lines);
+  await assert.rejects(studio.reviewSettings(project,{...args,patch}),/版本/);
+  await assert.rejects(studio.reviewPreview(project,12001),/范围/);
+  const env={KANA_DESKTOP_DATA:base};
+  const result=await runNode([cli,'review','settings','--project',project,'--generation-id',args.generationId,
+    '--revision',String(changed.revision),'--patch',JSON.stringify({holdMs:0})],env);
+  assert.equal(result.code,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).value.settings.holdMs,0);
+  const preview=await runNode([cli,'review','preview','--project',project,'--at-ms','6150'],env);
+  assert.deepEqual(JSON.parse(preview.stdout).value.visible,[]);
+});
+
+test('mcp initialize, lists tools, and can read status', async t => {
   const base = await tempBase();
   const child = spawn(process.execPath, [cli, 'mcp'], {
     cwd: desktop,
     env: {...process.env, KANA_DESKTOP_DATA: base},
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+  t.after(()=>child.stdin.end());
   const replies = [];
   let buffer = '';
   child.stdout.setEncoding('utf8');
@@ -121,6 +165,24 @@ test('mcp initialize, lists tools, and can read status', async () => {
   const status = await waitFor(3);
   assert.equal(status.result.isError, undefined);
   assert.match(status.result.content[0].text, /"projects": 0/);
+  const tools=Object.fromEntries(listed.result.tools.map(tool=>[tool.name,tool]));
+  assert.equal(tools.review_settings.inputSchema.properties.patch.properties.holdMs.default,600);
+  assert.equal(tools.generate.inputSchema.properties.smartAlignment.type,'boolean');
+  const {project}=await reviewFixture(base);
+  async function call(id,name,args){
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:{project,...args}}})+'\n');
+    const {result}=await waitFor(id);
+    assert.ok(!result.isError,result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  }
+  const {generationId,revision}=await call(4,'review_settings',{});
+  const before=await call(5,'review_preview',{atMs:6850});
+  assert.deepEqual(before.visible,[]);
+  const changed=await call(6,'review_settings',{generationId,revision,patch:{holdMs:800,style:{position:'top'}}});
+  assert.equal(changed.settings.style.position,'top');
+  assert.equal(changed.revision,revision+1);
+  assert.equal((await call(7,'review_preview',{atMs:6850})).visible[0].phase,'finished');
+  assert.equal((await call(8,'review_preview',{atMs:2000})).countdown.remaining,3);
   child.stdin.end();
   await new Promise(resolve => child.on('close', resolve));
 });

@@ -13,7 +13,7 @@
  * - 这些函数本身不启动进程，只返回路径或改写 env；真正 spawn 在 python-runner.mjs。
  */
 
-import {existsSync} from 'node:fs';
+import {accessSync, constants, existsSync, statSync} from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -68,23 +68,34 @@ export function localLibass(directory, platform = process.platform) {
   return names.map(name => path.join(directory, name)).find(candidate => existsSync(candidate));
 }
 
-/**
- * 开发态把仓库内 .local/native 接到 PATH 和 KANA_* 环境变量上。
- * 输入：root 为仓库根；env 默认 process.env（可传入副本以便测试）；platform 默认当前平台。
- * 输出：改写后的 env 对象（与传入的是同一引用）。
- * 为什么这样检查：若 .local/native 里还没有 ffmpeg，说明开发依赖尚未准备，保持原环境不动，
- * 避免把不存在的目录塞进 PATH。KANA_FFMPEG / KANA_FFPROBE / KANA_LIBASS 用 ||=，
- * 这样外部已经显式设置的值不会被覆盖。
- * 打包态不走这里：main.mjs 会把 seiko-worker/_internal/native 直接 prepend 到 PATH。
+function runnable(file) {
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 源码启动时分别查找两件工具，支持旧版 .local/bin 和只安装了其中一件的目录。
+ * 保留显式 KANA_* 设置。打包版使用随 worker 分发的工具。
  */
 export function applyNativeRuntime(root, env = process.env, platform = process.platform) {
-  const localNative = path.join(root, '.local', 'native');
-  const ffmpeg = path.join(localNative, nativeBinary('ffmpeg', platform));
-  if (!existsSync(ffmpeg)) return env;
-  env.PATH = localNative + path.delimiter + env.PATH;
-  env.KANA_FFMPEG ||= ffmpeg;
-  env.KANA_FFPROBE ||= path.join(localNative, nativeBinary('ffprobe', platform));
-  const libass = localLibass(localNative, platform);
-  if (libass) env.KANA_LIBASS ||= libass;
+  const dirs = ['native', 'bin'].map(name => path.join(root, '.local', name));
+  const tools = new Set();
+  for (const dir of dirs) {
+    for (const name of ['ffmpeg', 'ffprobe']) {
+      const file = path.join(dir, nativeBinary(name, platform));
+      if (!runnable(file)) continue;
+      env['KANA_' + name.toUpperCase()] ||= file;
+      tools.add(dir);
+    }
+    const libass = localLibass(dir, platform);
+    if (libass) env.KANA_LIBASS ||= libass;
+  }
+  if (tools.size) {
+    const previous = env.PATH ? env.PATH.split(path.delimiter) : [];
+    env.PATH = [...tools, ...previous.filter(dir => !tools.has(dir))].join(path.delimiter);
+  }
   return env;
 }

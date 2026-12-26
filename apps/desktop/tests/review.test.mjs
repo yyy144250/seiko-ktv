@@ -113,3 +113,20 @@ test('media streaming supports byte seek, suffix, HEAD and rejects malformed ran
   assert.equal((await fileResponse(file,request('bytes=0-1,4-5'))).status,416);
   const head=await fileResponse(file,new Request('https://unused.invalid',{method:'HEAD'}));assert.equal(head.headers.get('content-length'),'10');assert.equal(await head.text(),'');
 });
+
+test('subtitle hold migrates once and can be disabled without affecting reviewed times',()=>{
+  const state=fixture();
+  state.review=openReview(state,'generation');
+  assert.equal(state.review.holdMs,600);
+  state.review.lines[0].confirmed=true;
+  delete state.review.holdMs;
+  const before=structuredClone(state.review.lines);
+  state.review=openReview(state,'generation');
+  assert.equal(state.review.holdMs,600);
+  assert.equal(state.review.revision,1);
+  assert.equal(openReview(state,'generation').revision,1);
+  for(const holdMs of [-1,1501,true,'600',.25]) assert.throws(()=>validateReview(state,{...state.review,holdMs}));
+  state.review=validateReview(state,{...state.review,holdMs:0});
+  assert.equal(openReview(state,'generation').holdMs,0);
+  assert.deepEqual(state.review.lines,before);
+});

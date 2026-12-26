@@ -98,7 +98,7 @@ def executable(name):
     """解析 ffmpeg / ffprobe 等可执行文件的绝对路径。
 
     查找顺序：环境变量 `KANA_<NAME>`（例如 `KANA_FFMPEG`）→ 资源根
-    `native/` → `.local/native/`（带或不带平台扩展名）→ `PATH`。
+    `native/` → `.local/native/` → `.local/bin/` → `PATH`。
 
     输入：name，逻辑名 `"ffmpeg"` 或 `"ffprobe"`。
     输出：解析后的绝对路径字符串。
@@ -107,14 +107,17 @@ def executable(name):
     filename = executable_name(name)
     override = os.environ.get("KANA_" + name.upper())
     bundled = resource_root() / "native" / filename
-    found = (
-        override
-        or (str(bundled) if bundled.is_file() else None)
-        or local_native(filename)
-        or local_native(name)
-        or shutil.which(filename)
-        or shutil.which(name)
-    )
+    found = override or (str(bundled) if bundled.is_file() else None)
+    if not found and not getattr(sys, "frozen", False):
+        # Direct script calls and already running development windows may not
+        # have inherited the Node launcher's PATH. Resolve each tool separately.
+        for directory in ("native", "bin"):
+            local = resource_root() / ".local" / directory
+            found = shutil.which(filename, path=str(local)) or shutil.which(name, path=str(local))
+            if found:
+                break
+    if not found:
+        found = shutil.which(filename) or shutil.which(name)
     if not found:
         raise EngineError("RUNTIME_MISSING", f"Missing {name}; set KANA_{name.upper()}")
     return str(Path(found).resolve())

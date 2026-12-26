@@ -8,6 +8,7 @@
  * React：`ProcessingStep` 用 `useState` 保存歌词 SHA-256，用 `useEffect` 在
  * 正文变化时重新计算 digest，以判断生成结果是否过期。
  */
+import {ReadingEvidence} from './ReadingEvidence';
 import type { Workspace, Generation, GenerationOptions, GeneratedLine, GenerationPreflight, KanaAPI } from './types';
 import {unwrap} from './types';
 import { useEffect, useState } from 'react';
@@ -86,7 +87,7 @@ export function MediaStep({video, ready, busy, desktop, onChoose, onInspect, onR
       <aside className="review-panel"><span className="mini-label">WORKFLOW</span><h2>接下来的步骤</h2>
         <ol className="journey-list">
           <li><strong>准备歌词</strong><p>粘贴歌词、导入字幕，或从音轨听写。</p></li>
-          <li><strong>生成字幕与伴奏</strong><p>把歌词对齐到演唱时间，生成平假名，并分离人声与伴奏。</p></li>
+          <li><strong>生成字幕与伴奏</strong><p>对齐演唱时间，按音频核对平假名，按需分离人声与伴奏。</p></li>
           <li><strong>校对与导出</strong><p>检查错字、读音和时间，选择注音样式，试听伴奏并生成视频。</p></li>
         </ol>
       </aside>
@@ -178,10 +179,25 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
         {dirty && <button disabled={busy} onClick={onSave}>保存当前歌词</button>}
         <fieldset className="generation-options" disabled={busy}>
           <legend>本次生成内容</legend>
-          <div className="source-box"><strong>平假名读音</strong><p className="help">根据本地词典生成汉字读音，每次都会生成；特殊唱法可在后续校对。</p></div>
-          {check?.useImportedTiming ? <p className="help">沿用已导入的字幕时间轴，跳过模型对齐。</p> : <>
+          <div className="source-box"><strong>平假名读音</strong><p className="help">
+            {check?.useImportedTiming || options.align
+              ? '先生成词典注音，再用本机已安装的模型复听差异。对比原声、可用的人声和静音后的评分，证据充分才自动修正。'
+              : '本次只生成词典注音。手动标记演唱时间并保存后，可在校对页按音频核对。'}
+          </p></div>
+          {check?.useImportedTiming ? <><p className="help">保留导入时间轴。已安装所选模型时自动核对读音，缺少模型时保留词典注音。</p>
+            <select aria-label="注音核对模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select></> : <>
             <label className="checkbox"><input type="checkbox" checked={options.align} onChange={e=>onOptions({...options, align:e.target.checked})}/>生成演唱时间候选</label>
-            {options.align ? <><select aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></> : <p className="help">跳过对齐后，请在校对页逐句标记起止时间。</p>}
+            {options.align ? <>
+              <label className="label" htmlFor="alignment-mode">对齐方式</label>
+              <select id="alignment-mode" value={options.smartAlignment===undefined?'default':options.smartAlignment?'smart':'global'}
+                onChange={e=>onOptions({...options,smartAlignment:e.target.value==='default'?undefined:e.target.value==='smart'})}>
+                <option value="default">跟随启动配置（默认全曲）</option>
+                <option value="global">全曲对齐 · 异常片段复核</option>
+                <option value="smart">分段对齐 · 实验性</option>
+              </select>
+              <p className="help">{options.smartAlignment?'先用本地听写定位，再分段校准。适合长间奏或重复副歌，处理可能更久。':'优先按全曲歌词对齐，必要时复核异常片段。'}</p>
+              <label className="label" htmlFor="alignment-model">对齐模型</label>
+              <select id="alignment-model" aria-label="对齐模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select><p className="help">使用已安装的本地模型。歌唱对齐仍属实验功能，无效时间会标为失败并保留问题，不能直接成片。</p></> : <p className="help">跳过对齐后，请在校对页逐句标记起止时间。</p>}
           </>}
           <label className="label" htmlFor="generation-audio">成片音轨</label>
           <select id="generation-audio" value={options.audio} onChange={e=>onOptions({...options,audio:e.target.value as GenerationOptions['audio']})}><option value="separate">生成伴奏 · 去除人声</option><option value="original">保留原声 · 跳过分离</option><option value="imported">使用已导入伴奏</option></select>
@@ -213,14 +229,21 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           {generation.error && generation.status!=='interrupted' && <p className="warning">{generation.error}</p>}
           {generation.artifacts.length > 0 && <p className="help">已保存：{generation.artifacts.map(a=>a.name==='instrumental.wav'?'伴奏':'人声').join('、')}</p>}
           {generation.lines.some(line=>line.timing?.issues?.length)&&<p className="warning">对齐提示：{Object.entries(generation.lines.reduce((counts,line)=>{for(const issue of line.timing?.issues||[])counts[issue]=(counts[issue]||0)+1;return counts;},{} as Record<string,number>)).map(([issue,count])=>`${issueLabel(issue)} ×${count}`).join('，')}。请在校对页逐句确认，模型精度不会因为提示变多而自动变准。</p>}
-          <div className="review-actions"><button className="primary" disabled={!desktop||busy||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在{window.kana?.fileManager || 'Finder'}中查看结果</button></div>
+          <div className="review-actions"><button className="primary" disabled={!desktop||busy||generation.status==='running'||!!stale} onClick={onReview}>进入逐句校对 →</button><button disabled={!desktop} onClick={onReveal}>在{window.kana?.fileManager || 'Finder'}中查看结果</button></div>
           <p className="help">{busy ? (progress || '正在处理当前阶段。分离和对齐可能持续几分钟，右侧状态会更新。') : '生成已结束。进入校对可播放视频、修改时间和读音，再保存并导出。'}</p>
-        </> : <><p>先检查视频、歌词和处理选项，再开始生成。没有歌词时请返回上一步准备。</p><div className="next-step"><strong>已有歌词不会重新听写</strong><p>对齐会保留每句正文，只计算时间；更改样式不需要重跑音频识别。</p></div></>}
+        </> : <><p>先检查视频、歌词和处理选项，再开始生成。没有歌词时请返回上一步准备。</p><div className="next-step"><strong>已有歌词始终保留原文</strong><p>实验模式可用本地听写辅助定位。更改样式不需要重跑音频识别。</p></div></>}
       </aside>
     </div>
     {generation && <section className="editor-panel generated-results"><h2>生成结果 · {generation.lines.length} 行</h2><p className="help">保留重复段落与原始歌词。点击「进入逐句校对」可修改时间、正文和平假名。</p>
       <div className="generated-lines">{generation.lines.map((line,i)=><div className={'generated-line'+(line.paragraphBreakBefore?' paragraph-break':'')} key={line.id}>
-        <span className="line-number">{i+1}</span><RubyLine line={line}/><div className="line-timing">{line.timing ? <><span>{line.timing.valid ? `${formatTime(line.timing.startUs)} – ${formatTime(line.timing.endUs)}` : '时间无效'}</span><small>{line.timing.valid ? '待校对' : '需重新对齐'}{line.timing.issues.includes('zero-duration-token') ? ' · 含零时长片段' : ''}</small></> : <span>尚无时间</span>}</div>
+        <span className="line-number">{i+1}</span>
+        <div className="generated-reading"><RubyLine line={line}/>
+          {line.readingChanges?.map(change=>{
+            const applied=line.readings?.some(r=>r.start===change.start&&r.end===change.end&&r.reading===change.reading);
+            return <div key={change.start}><small className={applied?'corrected':''}>{applied?'自动修正':change.retain?'保留原读音':'待试听'} · {change.word}　{change.before} → {change.reading}</small><ReadingEvidence change={change}/></div>;
+          })}
+        </div>
+        <div className="line-timing">{line.timing ? <><span>{line.timing.valid && line.timing.startUs!==null && line.timing.endUs!==null ? `${formatTime(line.timing.startUs)} – ${formatTime(line.timing.endUs)}` : '时间无效'}</span><small>{line.timing.valid ? '待校对' : '需重新对齐'}{line.timing.issues.includes('zero-duration-token') ? ' · 含零时长片段' : ''}</small></> : <span>尚无时间</span>}</div>
       </div>)}</div></section>}
   </>;
 }

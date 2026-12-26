@@ -16,6 +16,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Studio, defaultBase, defaultRoot, runStudioCommand} from '../electron/studio.mjs';
 import {callControl, guiAlive, waitForControl} from './control-client.mjs';
+import {settingsSchema, previewGuide} from '../electron/review-settings.mjs';
 
 const HELP = `seiko 命令行
 
@@ -31,12 +32,20 @@ const HELP = `seiko 命令行
   lyrics set --project ID (--text 正文|--file 歌词文件) [--title 歌名]
   subtitles import --project ID --path 字幕文件
   instrumental import --project ID --path 伴奏文件
-  generate --project ID [--align true|false] [--audio separate|original|imported] [--model 模型]
+  generate --project ID [--align true|false] [--smart-alignment true|false] [--audio separate|original|imported] [--model 模型]
   review show --project ID
+  review settings --describe
+  review settings --project ID [--generation-id ID --revision 校对版本 (--patch JSON|--file 局部设置.json)]
+  review preview --project ID --at-ms 毫秒
   review apply --project ID --file 校对稿.json
   export video --project ID --out 成片.mp4 [--allow-unreviewed]
   export sidecar --project ID --kind ass|srt|instrumental --out 文件
   mcp
+
+只改画面或音轨时先读 review settings，再带返回的 generationId 和 revision 提交局部设置。
+例如 --patch '{"holdMs":800,"style":{"fontSizePx":60}}'。生成和校对时间使用微秒，提前及停留使用毫秒。
+review preview 只计算该时刻的字幕，不播放或重新听写。大屏预览按 T，全屏按 F，均不影响导出。
+review apply 接收 review show 输出的 value.review，保留逐句 ID、词时间、已锁定和已确认内容。
 `;
 
 function parseArgs(argv) {
@@ -84,8 +93,25 @@ async function argsFor(command, flags) {
   }
   if (command === 'generate') {
     args.align = boolFlag(flags.align, true);
+    args.smartAlignment = boolFlag(flags['smart-alignment'], undefined);
     args.audio = flags.audio;
     args.model = flags.model;
+  }
+  if (command === 'review.settings') {
+    if (flags.patch!==undefined && flags.file!==undefined) throw new Error('请只提供 --patch 或 --file');
+    if (flags.patch!==undefined || flags.file!==undefined) {
+      if (typeof flags['generation-id']!=='string' || typeof flags.revision!=='string' || !/^\d+$/.test(flags.revision))
+        throw new Error('请用 --generation-id 和 --revision 提供当前校对版本');
+      args.generationId = flags['generation-id'];
+      args.revision = Number(flags.revision);
+      args.patch = JSON.parse(flags.file!==undefined ? await readFile(path.resolve(flags.file),'utf8') : flags.patch);
+    } else if (flags['generation-id']!==undefined || flags.revision!==undefined) {
+      throw new Error('请提供 --patch 或 --file');
+    }
+  }
+  if (command === 'review.preview') {
+    if (typeof flags['at-ms']!=='string' || !/^\d+$/.test(flags['at-ms'])) throw new Error('请用 --at-ms 指定非负整数毫秒');
+    args.atMs=Number(flags['at-ms']);
   }
   if (command === 'review.apply') {
     if (!flags.file) throw new Error('请用 --file 提供校对稿 JSON');
@@ -113,6 +139,10 @@ export async function runCli(argv = process.argv.slice(2)) {
     return;
   }
   const command = commandOf(positional);
+  if (command==='review.settings' && flags.describe===true) {
+    process.stdout.write(JSON.stringify({ok:true,value:{settingsSchema,previewGuide}},null,2)+'\n');
+    return;
+  }
   const args = await argsFor(command, flags);
   const root = defaultRoot();
   const base = defaultBase(root);

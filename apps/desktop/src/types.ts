@@ -23,7 +23,7 @@ export type LyricSearch={status:string;provider?:string;candidates?:{title:strin
 /** 导入 MV 后探测到的媒体元数据。`durationUs` 为微秒。 */
 export type MediaMetadata = {durationUs: number; width: number; height: number; videoCodec: string; audioCodec: string | null; channels: number | null; sampleRate: number | null; byteSize: number; sha256: string};
 /** 生成选项：是否对齐演唱时间、成片音轨、对齐用的本地 ASR 模型 id。 */
-export type GenerationOptions = {align: boolean; audio: 'separate' | 'original' | 'imported'; model: string};
+export type GenerationOptions = {align: boolean; smartAlignment?:boolean; audio: 'separate' | 'original' | 'imported'; model: string};
 type GenerationModel = {id: string; name: string};
 export type GenerationPreflight = {
   required: GenerationModel[]; missing: GenerationModel[]; message: string;
@@ -34,23 +34,33 @@ export type ReviewStyle = {fontFamily:string;fontSizePx:number;rubySizePx:number
 /** 对齐器逐词时间，单位微秒。 */
 export type TimedWord = {text:string;startUs:number;endUs:number};
 /** 引擎排版结果，供预览对照导出坐标。 */
-export type LayoutPreview = {width:number;height:number;cues:{lineId:string;visibleStartUs:number;visibleEndUs:number;side:string;runs:{kind:string;text:string;x:number;y:number;size:number;bounds?:[number,number,number,number];fillCs?:[number,number]}[]}[]};
+export type LayoutPreview = {width:number;height:number;
+  countdowns:{lineId:string;startUs:number;endUs:number;dots:number;x:number;y:number;radius:number;gap:number;border:number}[];
+  cues:{lineId:string;visibleStartUs:number;visibleEndUs:number;side:string;runs:{kind:string;text:string;x:number;y:number;size:number;bounds?:[number,number,number,number];fillCs?:[number,number]}[]}[]};
 /** 生成流水线中的一个阶段及其状态。 */
 export type GenerationPhase = {id: string; label: string; status: string; message?: string};
 /** 生成结果中的一行：正文、注音区间、可选时间轴。`readings` 的 start/end 是 Unicode 码点下标。 */
-export type GeneratedLine = {id: string; surface: string; paragraphBreakBefore: boolean; readings?: {start: number; end: number; reading: string}[]; timing?: {startUs: number; endUs: number; valid: boolean; issues: string[]; words?: TimedWord[]}};
+export type ReadingEvidenceRow = {model:string;track:'original'|'vocals';vote:'candidate'|'original'|'unclear';
+  margin:number;gain:number;candidateLogp:number};
+export type ReadingChange = {hint?:'unidic'|'supplement'|'confirmed'|null;retry?:boolean;
+  parts?:{start:number;end:number;reading:string}[];
+  retain?:boolean;reason?:string;evidence?:ReadingEvidenceRow[];id:string;surface:string;start:number;end:number;before:string;reading:string;word:string;strong:boolean};
+export type ReadingCoverage = {checked:number;checkedIds:string[]};
+export type ReadingReport = ReadingCoverage & {changes:ReadingChange[]};
+export type ReadingSummary = (ReadingCoverage & {corrected:number;pending:number;retained?:number}) | {error:string};
+export type GeneratedLine = {readingChanges?:ReadingChange[];id: string; surface: string; paragraphBreakBefore: boolean; readings?: {start: number; end: number; reading: string}[]; timing?: {startUs: number|null; endUs: number|null; valid: boolean; issues: string[]; words?: TimedWord[]}};
 /** 一次生成任务的快照。`textDigest` 用于判断歌词是否已与当前草稿不一致。 */
-export type Generation = {previousId?:string;id: string; videoId: string; videoName: string; textDigest: string; status: string; options: GenerationOptions; phases: GenerationPhase[]; lines: GeneratedLine[]; artifacts: {name: string; relativePath: string}[]; error?: string};
+export type Generation = {readingCheck?:ReadingSummary;previousId?:string;id: string; videoId: string; videoName: string; textDigest: string; status: string; options: GenerationOptions; phases: GenerationPhase[]; lines: GeneratedLine[]; artifacts: {name: string; relativePath: string}[]; error?: string};
 /**
  * 校对草稿中的一行。`startUs`/`endUs` 为演唱时间（微秒），未设置时为 `null`。
  * `pairWithNext` 控制左右双句布局；`confirmed` 表示人工已确认。
  */
-export type ReviewLine = {id:string;sourceIds?:string[];surface:string;paragraphBreakBefore:boolean;pairWithNext?:boolean;readings:{start:number;end:number;reading:string}[];startUs:number|null;endUs:number|null;confirmed:boolean;words?:TimedWord[];translation?:string;chorus?:string;romaji?:string};
+export type ReviewLine = {startLocked?:boolean;endLocked?:boolean;textConfirmed?:boolean;readingsConfirmed?:boolean;timingConfirmed?:boolean;id:string;sourceIds?:string[];surface:string;paragraphBreakBefore:boolean;pairWithNext?:boolean;readings:{start:number;end:number;reading:string}[];startUs:number|null;endUs:number|null;confirmed:boolean;words?:TimedWord[];translation?:string;chorus?:string;romaji?:string};
 /**
  * 校对草稿。`karaoke`/`countdown` 缺省视为开启；`layout` 缺省为左右双句。
  * `revision` 是乐观锁，保存时交给主进程。
  */
-export type Review = {karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
+export type Review = {karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;holdMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
 /** 校对预览可用的媒体 URL：原视频、伴奏、人声。 */
 export type ReviewMedia = {video:string;instrumental?:string;vocals?:string};
 /** 最近一次导出记录，用于判断成片是否对应当前校对 revision。 */
@@ -96,7 +106,8 @@ export interface KanaAPI {
   revealGeneration(value: {id: string}): Promise<Result<boolean>>;
   openReview(value:{generationId:string}):Promise<Result<Review>>;
   saveReview(value:Review):Promise<Result<Review>>;
-  refineLine(value:{generationId:string;revision:number;lineId:string}):Promise<Result<{id:string;surface:string;startUs:number;endUs:number;readings:ReviewLine['readings'];issues:string[];words?:TimedWord[]}>>;
+  checkReadings(value:{generationId:string;revision:number}):Promise<Result<ReadingReport>>;
+  refineLine(value:{generationId:string;revision:number;lineId:string;lastId?:string}):Promise<Result<TimingProposal>>;
   reviewMedia(value:{generationId:string}):Promise<Result<ReviewMedia>>;
   reviewLayout(value:{generationId:string}):Promise<Result<LayoutPreview|null>>;
   exportReview(value:{generationId:string;revision:number;allowUnreviewed:boolean}):Promise<Result<ExportRecord|null>>;
@@ -131,3 +142,8 @@ export type LibraryAction='new'|'open'|'rename'|'copy'|'trash'|'choose'|'default
 export type SongFolder={name:string;count:number;edited:number};
 /** 项目库中的歌曲卡片。`broken` 表示工作区损坏，禁止打开。 */
 export type SongCard={recoveredFromBackup?:boolean;id:string;name:string;stage:string;edited:number;video?:string;cover?:string;confirmed:number;total:number;broken?:boolean;folder?:string|null};
+
+export type TimingProposal = {
+  generationId:string; revision:number; firstId:string; lastId:string;
+  cues:{id:string;surface:string;startUs:number;endUs:number;issues:string[];words?:TimedWord[]}[];
+};

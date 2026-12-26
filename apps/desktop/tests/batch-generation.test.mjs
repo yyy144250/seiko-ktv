@@ -126,3 +126,12 @@ test('same lyrics with a new subtitle timeline reuse the new cues without reproc
   assert.equal((await read()).generation.lines[0].timing.startUs,500000);
   assert.equal((await batch()).generated,0);
 });
+
+test('partial timing protection blocks batch even in a revision-zero snapshot',async t=>{
+  const {add,batch}=await fixture(t);
+  for(const flag of ['startLocked','endLocked','timingConfirmed','readingsConfirmed','textConfirmed'])
+    await add(flag,'partial',g=>({reviewHistory:{[g.id]:{revision:0,lines:[{[flag]:true}]}}}));
+  const result=await batch();
+  assert.equal(result.summary.length,5);
+  assert.ok(result.summary.every(item=>item.status==='skipped'));
+});

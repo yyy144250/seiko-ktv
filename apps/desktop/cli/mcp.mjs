@@ -10,6 +10,25 @@ import {readFileSync} from 'node:fs';
 import {Studio, defaultBase, defaultRoot, runStudioCommand} from '../electron/studio.mjs';
 import {callControl, guiAlive, waitForControl} from './control-client.mjs';
 
+import {settingsSchema, previewGuide} from '../electron/review-settings.mjs';
+import {ASR_MODELS} from '../shared/models.mjs';
+
+const project = {type:'string', description:'项目编号或唯一名称'};
+const generationId = {type:'string', description:'本次生成 ID，来自校对稿'};
+const revision = {type:'integer', minimum:0, description:'校对稿版本。与项目版本不同，冲突时重新读取'};
+const lineSchema = {type:'object', description:'保持原始出现顺序和 ID。改动相应字段时清除对应确认，不自动确认。', properties:{
+  id:{type:'string'}, sourceIds:{type:'array',items:{type:'string'}}, surface:{type:'string'},
+  startUs:{type:['integer','null'],description:'演唱开始，微秒，未校准时为 null'},
+  endUs:{type:['integer','null'],description:'演唱结束，微秒，不含唱完停留'},
+  readings:{type:'array',description:'原文 Unicode 码点区间 [start,end)，有序且不重叠，reading 写平假名',
+    items:{type:'object',properties:{start:{type:'integer'},end:{type:'integer'},reading:{type:'string'}},required:['start','end','reading']}},
+  words:{type:'array',description:'模型逐词时间。原样保留，修改正文或时间后移除过期词时间',items:{type:'object'}},
+  pairWithNext:{type:'boolean',description:'false 表示本句不与下一句配对'},paragraphBreakBefore:{type:'boolean'},
+  startLocked:{type:'boolean'},endLocked:{type:'boolean'},textConfirmed:{type:'boolean'},readingsConfirmed:{type:'boolean'},
+  timingConfirmed:{type:'boolean'},confirmed:{type:'boolean',description:'整句人工确认，不根据模型分数自动开启'},
+  translation:{type:'string'},chorus:{type:'string'},romaji:{type:'string'},
+},required:['id','surface','startUs','endUs','readings','confirmed']};
+
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 
@@ -23,9 +42,20 @@ const TOOLS = [
   {name: 'lyrics_set', description: '写入歌词正文。可用 text 或 file。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, text: {type: 'string'}, file: {type: 'string'}, title: {type: 'string'}}, required: ['project']}},
   {name: 'subtitles_import', description: '导入 SRT / LRC / ASS 时间轴。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, path: {type: 'string'}}, required: ['project', 'path']}},
   {name: 'instrumental_import', description: '导入与 MV 等长的自备伴奏。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, path: {type: 'string'}}, required: ['project', 'path']}},
-  {name: 'generate', description: '生成平假名、可选对齐和伴奏。结果仍需校对。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, align: {type: 'boolean'}, audio: {type: 'string'}, model: {type: 'string'}}, required: ['project']}},
-  {name: 'review_show', description: '打开校对稿，返回逐句内容和时间问题。', inputSchema: {type: 'object', properties: {project: {type: 'string'}}, required: ['project']}},
-  {name: 'review_apply', description: '保存一整份校对稿。必须带当前 revision。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, review: {type: 'object'}}, required: ['project', 'review']}},
+  {name:'generate',description:'运行本地词典注音、演唱对齐和音频复核。导入时间优先。readingChanges 有候选来源与评分，待试听项不自动采用。仅改画面请用 review_settings。',
+    inputSchema:{type:'object',properties:{project,align:{type:'boolean',default:true,description:'关闭后手动校时，已导入字幕仍保留时间'},
+      smartAlignment:{type:'boolean',description:'true 实验性分段对齐，false 全曲并复核异常，省略跟随启动配置'},
+      audio:{type:'string',enum:['separate','original','imported'],description:'本地分离伴奏、使用原声或导入的伴奏'},
+      model:{type:'string',enum:ASR_MODELS.map(m=>m.id)}},required:['project']}},
+  {name:'review_settings',description:'只传 project 查看当前设置、成片尺寸、可选音轨和校对版本。修改时带上 generationId、revision、patch。仅更新指定设置，保留逐句内容和确认状态。'+previewGuide,
+    inputSchema:{type:'object',properties:{project,generationId,revision,patch:settingsSchema},required:['project'],additionalProperties:false}},
+  {name:'review_preview',description:'按已保存时间轴查询某时刻的可见行、假名、倒计时和阶段。upcoming 为提前或配对显示，singing 为演唱区间，finished 为唱完停留或等待同组结束。不会分析音频或移动播放头。',
+    inputSchema:{type:'object',properties:{project,atMs:{type:'integer',minimum:0,description:'相对视频开头的毫秒数，例如 2 分 55 秒为 175000'}},required:['project','atMs']}},
+  {name:'review_show',description:'读取校对稿 review、时间问题和未确认数量。project.generation.lines 可查原始候选、对齐警告及读音证据。',inputSchema:{type:'object',properties:{project},required:['project']}},
+  {name:'review_apply',description:'保存 review_show 返回的完整 review。保留未修改字段和锁定，不使用项目 revision。局部设置请用 review_settings。',
+    inputSchema:{type:'object',properties:{project,review:{type:'object',properties:{...settingsSchema.properties,
+      style:{...settingsSchema.properties.style,additionalProperties:true},generationId,revision,lines:{type:'array',items:lineSchema}},
+      required:['generationId','revision','mode','audio','lines']}},required:['project','review']}},
   {name: 'export_video', description: '导出带字幕的 MP4 和同名 .ass、.layout.json。默认要求逐句确认，任一文件已存在时请换名。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, out: {type: 'string'}, allowUnreviewed: {type: 'boolean'}}, required: ['project', 'out']}},
   {name: 'export_sidecar', description: '导出 ASS、SRT 或伴奏，不覆盖已有文件。', inputSchema: {type: 'object', properties: {project: {type: 'string'}, kind: {type: 'string'}, out: {type: 'string'}}, required: ['project', 'kind', 'out']}},
 ];
@@ -42,6 +72,8 @@ const COMMAND = {
   instrumental_import: 'instrumental.import',
   generate: 'generate',
   review_show: 'review.show',
+  review_settings: 'review.settings',
+  review_preview: 'review.preview',
   review_apply: 'review.apply',
   export_video: 'export.video',
   export_sidecar: 'export.sidecar',
@@ -69,6 +101,7 @@ async function handle(message) {
       protocolVersion: PROTOCOL_VERSIONS.has(requested) ? requested : '2025-06-18',
       capabilities: {tools: {}},
       serverInfo: {name: 'seiko', version: VERSION},
+      instructions:'先确认项目编号。只改显示效果时读取 review_settings 再提交小范围 patch。校对时间用微秒，提前、停留和预览查询用毫秒。不要替用户确认歌词。'+previewGuide,
     }});
     return;
   }

@@ -18,6 +18,34 @@ import path from 'node:path';
 import {existsSync} from 'node:fs';
 import {pythonExecutable, workerExecutable} from './runtime.mjs';
 
+// 只返回已知错误的固定提示。ffprobe 的原始输出可能包含用户路径。
+export function workerFailure(script, stderr, bundled = false) {
+  const missing = stderr.match(/Missing (ffprobe|ffmpeg); set KANA_FF(?:PROBE|MPEG)/i);
+  if (missing) {
+    const tool = missing[1].toLowerCase();
+    return bundled ? '安装包缺少 ' + tool + '，请重新安装 seiko'
+      : '找不到 ' + tool + '，请将可执行文件放入项目的 .local/native 或 .local/bin，或配置 KANA_' + tool.toUpperCase();
+  }
+  if (script === 'inspect_media.py' || script === 'prepare_audio.py') {
+    if (/PermissionError|Permission denied|Operation not permitted/.test(stderr))
+      return '无法访问素材或执行媒体工具，请检查文件权限和系统隐私设置';
+    if (/FileNotFoundError|No such file or directory/.test(stderr))
+      return '找不到素材或媒体工具，请检查视频路径及 FFmpeg、FFprobe 配置';
+    if (stderr.includes('explicit single-audio input')) return '视频包含多条音轨，请只保留一条音轨后再导入';
+    if (stderr.includes('exactly one video stream')) return '请选择只含一条视频流的 MV';
+    if (stderr.includes('HDR tone mapping')) return '暂不支持 HDR 视频，请先转换为 SDR';
+    if (stderr.includes('Rotation/non-square pixels')) return '暂不支持带旋转标记或非方形像素的视频，请先转码';
+    if (stderr.includes('Video has no audio track')) return '视频没有音轨，请选择带音轨的 MV';
+    if (/No decoded video frames|Missing final frame duration/.test(stderr)) return '无法读取视频帧或末帧时长，请检查文件是否完整';
+    if (/ModuleNotFoundError|ImportError/.test(stderr)) return '视频检测依赖不完整，请检查本地引擎安装';
+    return script === 'inspect_media.py' ? '视频检测失败，请检查文件是否完整、格式是否受支持'
+      : '提取音轨失败，请检查视频和 FFmpeg 是否可用';
+  }
+  if (/local_files_only|LocalEntryNotFound|OfflineModeIsEnabled/.test(stderr))
+    return '本地模型尚未安装，请先安装所选模型';
+  return '本地处理失败，请检查素材格式、本地依赖和模型安装';
+}
+
 /**
  * 运行一个本地脚本，直到进程退出、被取消或超时。
  *
@@ -35,7 +63,7 @@ import {pythonExecutable, workerExecutable} from './runtime.mjs';
  * 为什么这些检查存在：
  * - 启动前 throwIfAborted，避免已经取消的任务再拉起进程。
  * - stdout / stderr 都截断，防止脚本刷屏把主进程内存撑爆。
- * - 20 分钟硬超时，防止 FFmpeg / 模型推理卡死。
+ * - 默认 20 分钟硬超时。多轮音频注音核对按无进度的运行时间计时。
  * - 取消时先 SIGTERM，5 秒后 SIGKILL；close 时若仍在 stopping，再补一次 SIGKILL 收割残留后代。
  */
 // A dedicated process group also contains FFmpeg started by the Python script.
@@ -54,6 +82,8 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       env: {...process.env, PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8', HF_HUB_OFFLINE: allowNetwork?'0':'1', HF_HUB_DISABLE_TELEMETRY: '1'},
     });
     let stdout = '', stderr = '', stderrPending = '', stopping = false, killTimer;
+    let idleChecks = 0;
+    const checkingAudio = script === 'generate_readings.py' && args.includes('--check-audio');
     // stderr 按行缓冲：最后一行可能被 chunk 截断，留在 stderrPending 等下一块。
     // 能 JSON.parse 且带 progress.message 的行当作进度；其余行只留作失败诊断。
     const takeProgress = chunk => {
@@ -62,10 +92,13 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       stderrPending = lines.pop() ?? '';
       for (const line of lines) {
         stderr = (stderr + line + '\n').slice(-4000);
-        if (!onProgress) continue;
+        if (!onProgress && !checkingAudio) continue;
         try {
           const value = JSON.parse(line);
-          if (value?.progress && typeof value.progress.message === 'string') onProgress(value.progress);
+          if (typeof value?.progress?.message === 'string') {
+            idleChecks = 0;
+            onProgress?.(value.progress);
+          }
         } catch {}
       }
     };
@@ -77,7 +110,11 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
         if (process.platform === 'win32') {
           if (child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {stdio: 'ignore'});
         } else if (child.pid) process.kill(-child.pid, sig);
-      } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      } catch (error) {
+        // A timer or abort listener runs outside the Promise executor. Never
+        // throw from it if the OS refuses a signal during worker teardown.
+        if (error.code !== 'ESRCH') reject(new Error('无法停止本地处理进程，请检查系统权限'));
+      }
     };
     const stop = () => {
       if (stopping) return;
@@ -85,14 +122,20 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       // 给脚本一个短暂的优雅退出窗口；仍不退出则强杀，包括 FFmpeg 后代。
       killTimer = setTimeout(() => killGroup('SIGKILL'), 5000);
     };
-    const timer = setTimeout(stop, 20 * 60 * 1000);
+    // A suspended laptop can resume with a timeout already due. Count actual
+    // wakeups so one long sleep cannot discard a completed pronunciation pass.
+    const timer = checkingAudio
+      ? setInterval(() => { if (++idleChecks >= 40) stop(); }, 30_000)
+      : setTimeout(stop, 20 * 60 * 1000);
     signal.addEventListener('abort', stop, {once: true});
     // 注册监听前 signal 可能已经 aborted，必须立刻 stop，否则进程会漏杀。
     if (signal.aborted) stop();
     child.stdout.on('data', bytes => { stdout = (stdout + bytes).slice(-2_000_000); });
     child.stderr.on('data', bytes => { takeProgress(String(bytes)); });
     const cleanup = () => {
-      clearTimeout(timer); clearTimeout(killTimer); signal.removeEventListener('abort', stop);
+      if (checkingAudio) clearInterval(timer);
+      else clearTimeout(timer);
+      clearTimeout(killTimer); signal.removeEventListener('abort', stop);
       // Reap remaining descendants even if the direct child has already exited.
       // 直接子进程可能先退出，FFmpeg 仍活着；stopping 时再 SIGKILL 一次进程组。
       if (stopping) killGroup('SIGKILL');
@@ -109,10 +152,7 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
         if(script==='export_review.py' || script==='import_instrumental.py') {
           try { diagnostic=JSON.parse(stderr.trim().split('\n').at(-1)).userError; } catch {}
         }
-        // 离线模式下模型缺失会打出 Hugging Face 的 local_files_only 等关键字，映射成安装提示。
-        reject(new Error(typeof diagnostic==='string' ? diagnostic : /local_files_only|LocalEntryNotFound|OfflineModeIsEnabled/.test(stderr)
-        ? '本地模型尚未安装，请先安装所选模型'
-        : '本地处理失败，请检查素材格式、本地依赖和模型安装'));
+        reject(new Error(typeof diagnostic==='string' ? diagnostic : workerFailure(script, stderr, bundled)));
       }
       else resolve(stdout);
     });

@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('kana', {
   // —— 校对、预览媒体、导出 ——
   openReview: value => ipcRenderer.invoke('review:open', value),
   saveReview: value => ipcRenderer.invoke('review:save', value),
+  checkReadings: value => ipcRenderer.invoke('review:check-readings',value),
   refineLine: value => ipcRenderer.invoke('review:refine',value),
   // review:media 返回 seiko-media:// token URL，而不是 file:// 路径。
   reviewMedia: value => ipcRenderer.invoke('review:media', value),

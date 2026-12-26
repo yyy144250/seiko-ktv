@@ -262,19 +262,10 @@ def starts_section(index, line, previous_end_us, vocal_start_us):
 
 
 def countdown_plan(index, line, previous_end_us, vocal_start_us):
-    """决定本句开唱前是否显示倒计时圆点，以及显示几颗。
-
-    输入：同 `starts_section`，时间单位微秒。
-    输出：`None` 表示不显示；否则
-    `{"startUs", "endUs", "dots"}`，时间为微秒。间隙至少 2 秒；非第一句
-    还必须是段落起点。点数为 `min(4, gap // 1秒)`。
-    失败：无。
-    """
-    gap = line_gap_us(previous_end_us, vocal_start_us)
-    if gap < COUNTDOWN_MIN_GAP_US:
+    """只在第一句开唱前显示一次。段落和间奏仅影响配对。"""
+    if index != 0 or vocal_start_us < COUNTDOWN_MIN_GAP_US:
         return None
-    if index > 0 and not starts_section(index, line, previous_end_us, vocal_start_us):
-        return None
+    gap = vocal_start_us
     dots = min(COUNTDOWN_DOTS, gap // COUNTDOWN_DOT_US)
     if dots < 1:
         return None
@@ -320,13 +311,15 @@ def _block_y(style, total_h):
     return style["canvasHeight"] - style["safeMarginYPx"] - total_h
 
 
-def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=None):
+def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=None, karaoke=True, hold_ms=0):
     """校验工程、测量字形、排版，并生成 layout 字典与 ASS 脚本。
 
     输入：
     - project_path：工程 JSON 路径。
-    - vocal_starts：可选，`lineId -> 开唱微秒`。传入后按卡拉 OK 填色，
-      并用开唱时间计算倒计时；不传则用 Cue 的 `startUs`，字幕静态显示。
+    - vocal_starts：可选，`lineId -> 开唱微秒`。传入后用开唱时间计算倒计时，
+      不传则用 Cue 的 `startUs`，字幕静态显示。
+    - karaoke：传入开唱时间时是否渐进填色，关闭后仍按开唱时间倒计时。
+    - hold_ms：整组唱完后额外显示的毫秒数，不改变演唱和填色时间。
     - fill_words：可选，`lineId -> [{text,startUs,endUs}]`。能映射到排版组时
       用声学词时间填色，否则退回均分。
     - overlays：可选，`lineId -> {romaji, translation, chorus}`，画在主字幕旁。
@@ -338,6 +331,8 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
     失败：校验失败、字体不是捆绑的 Noto Sans CJK JP、布局模式非法、
     单组过宽、超过 `maxLines`、超出安全区、成对窗口为空时抛 `EngineError`。
     """
+    if type(hold_ms) is not int or not 0 <= hold_ms <= 1500:
+        raise ValueError("Subtitle hold must be an integer from 0 to 1500 ms")
     project_path = Path(project_path)
     project = validate(json.loads(project_path.read_text(encoding="utf-8")), for_export=True)
     s = project["style"]
@@ -421,7 +416,7 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
                     left.update(x=None, y=y, side="center", visible_start=visible_start, visible_end=visible_end)
                     placed.append(left)
                 else:
-                    drop = max(pair_drop, right["total_h"] + max(28, s["fontSizePx"] * 0.55))
+                    drop = max(pair_drop, left["total_h"] + max(28, s["fontSizePx"] * 0.55))
                     pair_h = max(left["total_h"], drop + right["total_h"])
                     left_y = _block_y(s, pair_h)
                     right_y = left_y + drop
@@ -436,24 +431,19 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
                     placed.extend((left, right))
                 index = group_end
 
-        previous_end_us = 0
-        radius = max(8, s["fontSizePx"] * 0.16)
-        dot_gap = max(6, s["fontSizePx"] * 0.14)
+        radius = max(3, s["fontSizePx"] * 0.16)
+        dot_gap = max(2, s["fontSizePx"] * 0.14)
+        dot_border = max(1.5, s["outlinePx"])
+        clearance = max(2*dot_border + 2, s["rubySizePx"] * 0.55)
         line_order = {line["id"]: line["order"] for line in project["lines"]}
-        vocal_end_by_index = {}
-        for item in prepared:
-            vocal_end_by_index[line_order[item["cue"]["lineId"]]] = item["cue"]["endUs"]
-        # Lyrics must already be on screen while the count-in dots are showing.
-        # 倒计时期间歌词必须已经在屏幕上，因此 appear 取 Cue 开始与倒计时
-        # 开始的较早者。
         appear_by_index = {}
-        previous_vocal_end = 0
         for item in prepared:
-            index = line_order[item["cue"]["lineId"]]
-            vocal_us = vocal_starts[item["cue"]["lineId"]] if vocal_starts is not None else item["cue"]["startUs"]
-            plan = countdown_plan(index, item["line"], previous_vocal_end, vocal_us) if s.get("countdown") else None
-            appear_by_index[index] = min(item["cue"]["startUs"], plan["startUs"]) if plan else item["cue"]["startUs"]
-            previous_vocal_end = max(previous_vocal_end, item["cue"]["endUs"])
+            cue = item["cue"]
+            index = line_order[cue["lineId"]]
+            vocal_us = vocal_starts[cue["lineId"]] if vocal_starts is not None else cue["startUs"]
+            plan = countdown_plan(index, item["line"], 0, vocal_us) if s.get("countdown") else None
+            item["count_in"] = plan
+            appear_by_index[index] = min(cue["startUs"], plan["startUs"]) if plan else cue["startUs"]
         windows = []
         for item in placed:
             if not windows or windows[-1][0]["visible_start"] != item["visible_start"] or windows[-1][0]["visible_end"] != item["visible_end"]:
@@ -465,18 +455,29 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
             next_appear = None
             if group_index + 1 < len(windows):
                 next_appear = min(appear_by_index[line_order[item["cue"]["lineId"]]] for item in windows[group_index + 1])
+            # Reserve a separate row for the entire opening group, even after the dots disappear.
+            if any(item["count_in"] for item in window):
+                top = min(item["y"] for item in window)
+                shift = max(0, s["safeMarginYPx"] + 2*radius + clearance + dot_border - top)
+                for item in window:
+                    item["y"] += shift
+                    if item["y"] + item["total_h"] > s["canvasHeight"] - s["safeMarginYPx"]:
+                        raise EngineError("LAYOUT_OVERFLOW", "No space for opening countdown")
+            # Extend the whole group once. Keep cue endUs for the last sung
+            # syllable, and give the next group's lead-in priority.
+            until = min(window[-1]["visible_end"] + hold_ms * 1000, project["media"]["durationUs"])
+            if next_appear is not None:
+                until = min(until, next_appear)
             for item in window:
                 item["visible_start"] = min(item["visible_start"], appear)
-                if next_appear is not None:
-                    item["visible_end"] = min(item["visible_end"], next_appear)
-        previous_end_us = 0
+                item["visible_end"] = until
         for item in placed:
             cue = item["cue"]
             start, end = quantized_range(cue)
             visible_start = (item["visible_start"] + 5000) // 10000
             visible_end = max(visible_start + 1, (item["visible_end"] + 5000) // 10000)
             windows = None
-            if vocal_starts is not None:
+            if karaoke and vocal_starts is not None:
                 # 填色从开唱厘秒开始，且不得早于 Cue 量化起点；若开唱已不早于
                 # 句末，则退回静态显示。有词时间时优先按词窗口填色。
                 vocal = max(start, (vocal_starts[cue["lineId"]] + 5000)//10000)
@@ -513,26 +514,12 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
                 overlay_y += metrics[3] + max(4, overlay_size * 0.2)
             output["cues"].append({"id": cue["id"], "lineId": cue["lineId"], "startUs": cue["startUs"], "endUs": cue["endUs"],
                                    "visibleStartUs": item["visible_start"], "visibleEndUs": item["visible_end"], "side": item["side"], "runs": runs})
-            if s.get("countdown"):
-                index = line_order[cue["lineId"]]
-                vocal_us = vocal_starts[cue["lineId"]] if vocal_starts is not None else cue["startUs"]
-                plan = countdown_plan(index, item["line"], previous_end_us, vocal_us)
-                if plan:
-                    # Keep the dots on their own row above the lyric block.
-                    # 圆点单独占歌词块上方一行；若几乎顶到安全区，则再贴近字幕。
-                    block_top = min(other["y"] for other in placed if other["visible_start"] == item["visible_start"] and other["visible_end"] == item["visible_end"])
-                    dot_y = block_top - radius * 2 - max(14, s["rubySizePx"] * 0.55)
-                    if dot_y < s["safeMarginYPx"] * 0.35:
-                        dot_y = max(8, block_top - radius * 2 - 8)
-                    if item["side"] == "center":
-                        block = COUNTDOWN_DOTS * radius * 2 + (COUNTDOWN_DOTS - 1) * dot_gap
-                        dot_x = (s["canvasWidth"] - block) / 2
-                    elif item["side"] == "right":
-                        block = plan["dots"] * radius * 2 + (plan["dots"] - 1) * dot_gap
-                        dot_x = s["canvasWidth"] - s["safeMarginXPx"] - block
-                    else:
-                        dot_x = item["x"] if item["x"] is not None else s["safeMarginXPx"]
-                    script = append_countdown(script, plan, dot_x, dot_y, radius, dot_gap, s)
-                    output["countdowns"].append({"lineId": cue["lineId"], "side": item["side"], "x": dot_x, "y": dot_y, **plan})
-            previous_end_us = max(previous_end_us, cue["endUs"])
+            plan = item["count_in"]
+            if plan:
+                dot_y = item["y"] - radius*2 - clearance
+                block = plan["dots"] * radius*2 + (plan["dots"]-1)*dot_gap
+                dot_x = (s["canvasWidth"]-block)/2 if item["side"] == "center" else item["x"]
+                script = append_countdown(script, plan, dot_x, dot_y, radius, dot_gap, s)
+                output["countdowns"].append({"lineId": cue["lineId"], "side": item["side"], "x": dot_x,
+                                             "y": dot_y, "radius": radius, "gap": dot_gap, "border": dot_border, **plan})
     return output, script, font

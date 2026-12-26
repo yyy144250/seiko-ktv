@@ -86,7 +86,7 @@ function App({back}:{back:()=>void}) {
     unwrap(api.load()).then(data => {
       setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
       setPage(data.generation ? 'processing' : data.video ? 'lyrics' : 'media');
-      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
       if (data.candidates.length) setCandidate(data.candidates[data.candidates.length-1]);
       setTextModel(data.profiles.find(p => p.kind === 'text')?.id || '');
       setReady(true);
@@ -104,8 +104,9 @@ function App({back}:{back:()=>void}) {
     const offAgentReload = api.onAgentReload(data => {
       setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
       setReview(data.review || null);
+      setEngineLayout(null);
       if (!data.review) setReviewMedia(null);
-      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
       setPage(current => {
         if ((current === 'review' || current === 'export') && data.review && data.generation) return current;
         if (data.generation) return 'processing';
@@ -224,11 +225,17 @@ function App({back}:{back:()=>void}) {
     });
     setBusy(false);
   }
-  /** 请求主进程重新对齐当前句。校对未保存时拒绝。 */
-  async function refineLine(lineId:string){
+  /** 只核对已保存版本，建议由校对页显式采用。 */
+  async function checkReadings(){
+    if(!api||!review||reviewDirty||busy)return null;
+    setBusy(true);setError('');setNotice('');setProgress('正在核对平假名…');
+    try{return await unwrap(api.checkReadings({generationId:review.generationId,revision:review.revision}));}
+    catch(error){fail(error);return null;}finally{setBusy(false);}
+  }
+  async function refineLine(lineId:string,lastId?:string){
     if(!api||!review||reviewDirty||busy)return null;
     setBusy(true);setError('');
-    try{return await unwrap(api.refineLine({generationId:review.generationId,revision:review.revision,lineId}));}
+    try{return await unwrap(api.refineLine({generationId:review.generationId,revision:review.revision,lineId,lastId}));}
     catch(error){fail(error);return null;}finally{setBusy(false);}
   }
   /** 选择并导入 MV。歌词或校对未保存时拒绝更换。 */
@@ -468,7 +475,7 @@ function App({back}:{back:()=>void}) {
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onRelocate={relocateVideo} onContinue={()=>setPage('lyrics')}/>
       : page === 'processing' ? <ProcessingStep revision={workspace.revision} checkGeneration={api?.checkGeneration}
           onModels={()=>{navigate('settings'); void modelAction();}} video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
-      : page === 'review' && review ? <ReviewStep generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} videoWidth={workspace.video?.metadata?.width} videoHeight={workspace.video?.metadata?.height} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine}/>
+      : page === 'review' && review ? <ReviewStep readingSummary={workspace.generation?.readingCheck} generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} videoWidth={workspace.video?.metadata?.width} videoHeight={workspace.video?.metadata?.height} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine} onCheckReadings={checkReadings}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onExportSidecar={exportSidecar} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <fieldset className="lyrics-lock" disabled={!!agentStatus?.active}>
         <section className="page-heading"><div><p className="eyebrow">STEP 02 · LYRICS</p><h1>准备这支 MV 的歌词</h1><p>先确定唱的内容，下一步再生成字幕时间、平假名和伴奏。</p></div><button disabled={!ready || saving || !dirty || !!agentStatus?.active} onClick={save}>{saving ? '保存中…' : dirty ? '保存草稿' : '草稿已保存'}</button></section>

@@ -228,6 +228,7 @@ export function WaveformTimeline({durationUs, position, lines, selected, sourceU
       const line = lines[hit.index];
       if (!Number.isSafeInteger(line.startUs) || !Number.isSafeInteger(line.endUs)) return;
       onSelect(hit.index);
+      if ((line.startLocked && hit.mode !== 'end') || (line.endLocked && hit.mode !== 'start')) return;
       dragged.current = false;
       drag.current = {index: hit.index, mode: hit.mode, originX: event.clientX, startUs: line.startUs!, endUs: line.endUs!};
       cues.current.setPointerCapture(event.pointerId);

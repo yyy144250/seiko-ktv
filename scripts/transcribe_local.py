@@ -28,8 +28,9 @@ import time
 
 import numpy as np
 
-from kana_engine.asr import resolve_model_path, runtime_report, transcribe_pcm
-from kana_engine.models import DEFAULT_ASR_MODEL
+from kana_engine.asr import resolve_model_path, runtime_report, transcribe_pcm, transcription_options
+from kana_engine.asr_cache import cache_identity, cached_transcription
+from kana_engine.models import DEFAULT_ASR_MODEL, asr_backend
 from kana_engine.project import digest
 from kana_engine.runtime import executable, run
 
@@ -50,7 +51,11 @@ def main():
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get('KANA_MODEL_DIR','.local/models'))/'asr')
     parser.add_argument("--download-model", action="store_true", help="Allow initial model download; inference stays local")
     parser.add_argument("--trim-quiet-edges", action="store_true", help="Experimental: trim only quiet outer edges using audio RMS, retain timeline offsets")
+    parser.add_argument("--coarse-cache", type=Path, help="Project-local raw ASR cache, requires --video-sha256")
+    parser.add_argument("--video-sha256")
     args = parser.parse_args()
+    if bool(args.coarse_cache) != bool(args.video_sha256):
+        parser.error("Use --coarse-cache and --video-sha256 together")
     if not args.audio.is_file():
         parser.error("Audio input does not exist")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -87,7 +92,16 @@ def main():
                 "paddingSeconds": 1, "startSample": offset_samples, "endSample": end_sample,
                 "internalGapsPreserved": True}
     inference_started = time.monotonic()
-    result, options = transcribe_pcm(pcm, local_model)
+    audio_hash = digest(args.audio)
+    cache_report = None
+    if args.coarse_cache:
+        options = transcription_options(asr_backend())
+        identity = cache_identity(args.video_sha256, audio_hash, args.model, local_model.name,
+                                  manifest, runtime_report(), options, trim)
+        result, cache_report = cached_transcription(
+            args.coarse_cache, identity, lambda: transcribe_pcm(pcm, local_model)[0])
+    else:
+        result, options = transcribe_pcm(pcm, local_model)
     finished = time.monotonic()
     (args.output / "raw-model.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if offset_samples:
@@ -113,6 +127,9 @@ def main():
         candidates.append({"id": f"asr-{segment['id']}", "surface": segment["text"].strip(),
                            "startUs": round(start*1e6), "endUs": round(end*1e6),
                            "source": "asr", "confirmed": False, "issues": issues,
+                           "words": [{"text": word.get("word", ""), "startUs": round(word["start"]*1e6),
+                                      "endUs": round(word["end"]*1e6), "probability": word.get("probability")}
+                                     for word in segment.get("words", [])],
                            "scores": {key: segment.get(key) for key in ("avg_logprob", "no_speech_prob", "compression_ratio")}})
     (args.output / "candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (args.output / "lyrics.txt").write_text("\n".join(c["surface"] for c in candidates) + "\n", encoding="utf-8")
@@ -125,7 +142,7 @@ def main():
             for i, c in enumerate(candidates)) + "\n", encoding="utf-8")
     report = {**runtime_report(),
               "model": args.model, "modelRevision": local_model.name, "modelFiles": manifest,
-              "inputSha256": digest(args.audio), "durationSeconds": duration,
+              "inputSha256": audio_hash, "durationSeconds": duration,
               "pcmSampleRate": 16000, "pcmSamples": source_samples,
               "inferenceSamples": len(pcm), "edgeTrim": trim,
               "modelPreparationSeconds": prepared-started,
@@ -133,6 +150,9 @@ def main():
               "options": options, "segments": len(candidates),
               "srtWritten": valid_times, "frameOrLyricInput": False,
               "status": "unreviewed-draft"}
+    if cache_report:
+        report["coarseCache"] = cache_report
+        report["videoSha256"] = args.video_sha256
     if result.get("device", {}).get("fallback"):
         report["fallback"] = result["device"]["fallback"]
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")

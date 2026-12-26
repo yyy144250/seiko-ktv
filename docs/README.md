@@ -1,6 +1,6 @@
 # 文档导航
 
-当前源码为 [v0.8.0](releases/v0.8.0.md)。本版重点是[生成与项目恢复](specs/input-recovery.md)，新增[歌词听写和时间对齐评测](engineering/accuracy.md)。下方早期记录保留当时的验证范围。
+当前源码为 [v0.9.0](releases/v0.9.0.md)。参见[校对与预览](specs/review.md)、[CLI 和 MCP 操作指南](engineering/agent-control.md)、[对齐开发记录](engineering/v0.9.0-tasks.md)和[本版验证范围](engineering/validation/smart-alignment-v0.9.0.md)。下方早期记录保留当时的验证范围。
 
 历史进展：[桌面验收记录](engineering/validation/desktop-2026-11-06.md)；新增[可变校对行与局部重试](adr/009-review-structure-and-local-retry.md)、[字幕输入和恢复](specs/input-recovery.md)。历史验证文档保留当时限制，当前状态优先阅读本轮记录和路线图。
 
@@ -52,6 +52,7 @@
 
 - [测试样本、质量门槛与验证矩阵](engineering/testing.md)
 - [macOS 打包、签名、分发与诊断](engineering/release.md)
+- [v0.9.0 智能对齐开发清单与本地诊断](engineering/v0.9.0-tasks.md)
 - [实施里程碑与风险验证](engineering/roadmap.md)
 - [变更流程、兼容策略与文档维护](engineering/maintenance.md)
 - [资料来源与验证边界](references.md)

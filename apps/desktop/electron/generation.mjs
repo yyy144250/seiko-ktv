@@ -17,6 +17,7 @@ import { access, readFile, writeFile, mkdir, rename, stat, copyFile, readdir } f
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import {checkAudioReadings, correctDraft} from './reading-check.mjs';
 import { cleanText, lyricLines, textDigest } from './domain.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 
@@ -34,7 +35,10 @@ const separatorModel = SEPARATOR_MODEL;
 export function generationOptions(value) {
   if (!value || typeof value.align !== 'boolean' || !['separate', 'original', 'imported'].includes(value.audio)
       || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
-  return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model)};
+  if (value.smartAlignment!==undefined && typeof value.smartAlignment!=='boolean')
+    throw new Error('smartAlignment 必须为布尔值');
+  return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model),
+    ...(value.smartAlignment===undefined ? {} : {smartAlignment:value.smartAlignment})};
 }
 
 /**
@@ -118,6 +122,25 @@ export async function findVerifiedStems({root, storage, video, signal, directory
   return null;
 }
 
+// 与本地听写共享，跟随项目「清理缓存」清除。缓存键由 worker 按实际音轨和模型计算。
+export function transcriptionCacheArgs(storage, video) {
+  return ['--coarse-cache', path.join(storage, 'jobs', 'asr-cache'), '--video-sha256', video.metadata.sha256];
+}
+
+async function locateVocals({root, storage, directory, video, signal, runPython, analysisAudio, model}) {
+  const output = path.join(directory, 'coarse');
+  const stems = path.join(directory, 'stems');
+  const existing = analysisAudio === path.join(stems, 'vocals.wav')
+    ? {source: stems} : await findVerifiedStems({root, storage, directory, video, signal});
+  const audio = existing ? path.join(existing.source, 'vocals.wav') : analysisAudio;
+  signal.throwIfAborted();
+  await runPython('transcribe_local.py', [audio, output, '--model', model, ...transcriptionCacheArgs(storage, video)], signal);
+  const report = JSON.parse(await readFile(path.join(output, 'report.json'), 'utf8'));
+  if (!report.segments) throw new Error('听写没有可用的片段');
+  return {audio, source: existing ? 'vocals' : 'original', cacheHit: report.coarseCache?.hit === true,
+    segments: report.segments};
+}
+
 // 同一进程中落盘失败的任务也可能遗留 running，不能仅凭 PID 判定。
 const running = new Set();
 export const isGeneratingHere = id => running.has(id);
@@ -138,9 +161,11 @@ export const isGeneratingHere = id => running.has(id);
  *
  * 阶段：
  * 0 media：确认视频文件哈希未变，写出 lyrics.json。失败会中止整次任务。
- * 1 readings：生成平假名，校验行数和 surface 一致。
+ * 1 readings：生成词典注音草稿，校验行数和 surface 一致。
  * 2 separation：分离或仅抽取音轨；可复用历史 stems。
  * 3 alignment：导入时间轴或本地对齐。成功后标 needs-review，因为歌唱对齐仍要人工看。
+ *
+ * 4 pronunciation：根据已有演唱时间核对平假名，只修正高可信的词典候选。
  *
  * 独立阶段失败时保留部分结果，status 变为 partial；media 失败或取消则整次失败。
  */
@@ -153,7 +178,9 @@ export async function generateArtifacts(input) {
   finally { running.delete(id); }
 }
 
-async function generate(id, {previousId, root, storage, video, text, options, signal, runPython, publish, importedCues, importedInstrumental}) {
+async function generate(id, {previousId, root, storage, video, text, options, signal, runPython, publish, importedCues, importedInstrumental,
+    onProgress, smartAlignment = options.smartAlignment ?? (process.env.SEIKO_SMART_ALIGNMENT === '1'),
+    diagnoseAlignment = process.env.SEIKO_ALIGNMENT_DIAGNOSTICS === '1'}) {
   options = generationOptions(options);
   text = cleanText(text);
   const lines = lyricLines(text);
@@ -171,11 +198,12 @@ async function generate(id, {previousId, root, storage, video, text, options, si
     textDigest: textDigest(text), options, status: 'running', createdAt: new Date().toISOString(),
     directory, lines, phases: [
       {id: 'media', label: '检查素材', status: 'pending'},
-      {id: 'readings', label: '生成平假名', status: 'pending'},
+      {id: 'readings', label: '生成词典注音草稿', status: 'pending'},
       // 保留原声且（不对齐，或已有导入时间轴）时，不必分离；对齐阶段仍可能需要抽取的音轨，
       // 但 original 路径会在 phase 2 里准备 audio.wav。
       {id: 'separation', label: options.audio === 'imported' ? '导入伴奏' : '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
       {id: 'alignment', label: importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
+      {id: 'pronunciation', label: '按音频核对平假名', status: 'pending'},
     ], artifacts: []};
   // 原子提交：先写 tmp 再 rename 成 result.json，然后把克隆交给 publish，避免调用方改到内部对象。
   const commit = async () => {
@@ -254,6 +282,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       result.artifacts = ['instrumental.wav', 'vocals.wav'].map(file => ({name: file, relativePath: `stems/${file}`}));
       analysisAudio = path.join(stems, 'vocals.wav');
     });
+    let readingAudio = analysisAudio;
     await phase(3, async () => {
       if(importedCues) {
         if(importedCues.length!==lines.length || importedCues.some((c,i)=>c.surface!==lines[i].surface)) throw new Error('导入字幕已与正文不一致，请重新导入或使用演唱对齐');
@@ -264,12 +293,57 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       }
       if (!analysisAudio) throw new Error('缺少分析音轨，请重新生成');
       const aligned = path.join(directory, 'alignment');
-      await runPython('align_local.py', [analysisAudio, path.join(directory, 'lyrics.json'), aligned, '--model', options.model], signal);
-      const report = JSON.parse(await readFile(path.join(aligned, 'report.json'), 'utf8'));
-      result.alignmentReport = {status: report.status, issueCounts: report.issueCounts || {}, provider: report.provider, device: report.device, fallback: report.fallback || null};
+      const args = [analysisAudio, path.join(directory, 'lyrics.json'), aligned, '--model', options.model];
+      async function locate() {
+        const {audio, ...coarse} = await locateVocals({root, storage, directory, video, signal, runPython, analysisAudio, model: options.model});
+        result.coarse = coarse;
+        readingAudio = audio;
+        if (result.phases[1].status === 'succeeded') args[1] = path.join(directory, 'readings.json');
+        args.push('--coarse-candidates', path.join(directory, 'coarse', 'candidates.json'));
+        return {audio,coarse};
+      }
+      if (diagnoseAlignment || smartAlignment) {
+        try {
+          const {audio,coarse} = await locate();
+          if (smartAlignment) {
+            args.push('--smart');
+            if (analysisAudio !== audio) args.push('--alternate-audio', audio);
+            else if (coarse.source === 'vocals') {
+              const original = path.join(prepared, 'audio.wav');
+              if (await stat(original).catch(() => null)) args.push('--alternate-audio', original);
+            }
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          result.coarse = {fallback: error.message};
+        }
+        signal.throwIfAborted();
+        await commit();
+      }
+      await runPython('align_local.py', args, signal);
+      let report = JSON.parse(await readFile(path.join(aligned, 'report.json'), 'utf8'));
       let candidates;
       try { candidates = JSON.parse(await readFile(path.join(aligned, 'candidates.json'), 'utf8')); }
       catch { throw new Error('对齐未保留全部歌词，请检查歌词版本后重试'); }
+      // Keep the successful global pass intact if a local check fails.
+      if (!diagnoseAlignment && !smartAlignment && report.needsLocalCheck && report.status==='needs-review') {
+        try {
+          await locate();
+          const recovery = path.join(directory, 'alignment-recovery');
+          args[2] = recovery;
+          await runPython('align_local.py', [...args,'--recover-from',path.join(aligned,'raw.json')], signal);
+          const revised = JSON.parse(await readFile(path.join(recovery,'report.json'),'utf8'));
+          if (revised.mode==='global-repaired' && revised.status==='needs-review') {
+            candidates = JSON.parse(await readFile(path.join(recovery,'candidates.json'),'utf8'));
+            report = revised;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          result.coarse = {fallback:error.message};
+        }
+      }
+      if (result.coarse && report.coarse) result.coarse.matching = report.coarse;
+      result.alignmentReport = {mode:report.mode, attempts:report.attempts, status: report.status, issueCounts: report.issueCounts || {}, provider: report.provider, device: report.device, fallback: report.fallback || null};
       if (candidates.length !== lines.length || candidates.some((c, i) => c.id !== lines[i].id || c.surface !== lines[i].surface)) throw new Error('对齐结果与歌词不一致');
       let previousEnd = 0, invalid = false;
       result.lines = result.lines.map((line, i) => {
@@ -278,13 +352,51 @@ async function generate(id, {previousId, root, storage, video, text, options, si
           && cue.startUs >= previousEnd && cue.startUs >= 0 && cue.startUs < cue.endUs && cue.endUs <= video.metadata.durationUs;
         if (Number.isSafeInteger(cue.endUs)) previousEnd = Math.max(previousEnd, cue.endUs);
         invalid ||= !valid;
-        return {...line, timing: {startUs: cue.startUs, endUs: cue.endUs, valid, issues: cue.issues || [], ...(cue.words ? {words: cue.words} : {})}};
+        return {...line, timing: {startUs: cue.startUs, endUs: cue.endUs, valid, issues: cue.issues || [],
+          ...(cue.recovered ? {recovered:true} : {}), ...(cue.words ? {words: cue.words} : {})}};
       });
       if (invalid || report.status === 'failed-validation') throw new Error('部分歌词时间无效，已保留结果与问题，不能直接用于成片');
       result.phases[3].status = 'needs-review';
-      result.phases[3].message = report.fallback
-        ? report.fallback + '。已生成时间候选，歌唱对齐仍需逐句校对'
-        : '已生成时间候选，歌唱对齐仍需逐句校对';
+      result.phases[3].message = (report.fallback ? report.fallback+'。' : '')+'已生成时间候选，歌唱对齐仍需逐句校对';
+    });
+
+    const pronunciation = result.phases[4];
+    if (!result.lines.some(line=>line.timing?.valid && line.readings?.length)) {
+      pronunciation.status = 'skipped';
+      pronunciation.message = result.lines.some(line=>line.timing?.valid)
+        ? '没有可核对的词典注音' : '暂无有效演唱时间，标记时间后可在校对页核对';
+    }
+    await phase(4, async () => {
+      try {
+        if (importedCues) {
+          // 文件时间轴本身不依赖 Whisper。只复用本机已有模型，不触发下载。
+          const {models} = JSON.parse(await runPython('manage_models.py', ['list'], signal));
+          if (!models.some(entry=>entry.id===options.model && entry.installed===true)) {
+            pronunciation.status = 'skipped';
+            pronunciation.message = '未安装所选本地模型，保留导入时间轴和词典注音';
+            return;
+          }
+          readingAudio ||= video.path;
+        }
+        const hasVocals = result.artifacts.some(a=>a.name==='vocals.wav') || result.coarse?.source==='vocals';
+        const originalAudio = hasVocals ? video.path : undefined;
+        const check = await checkAudioReadings({lines:result.lines,directory,audio:readingAudio,originalAudio,
+          model:options.model,signal,runPython,onProgress});
+        result.lines = correctDraft(result.lines,check);
+        const corrected = result.lines.reduce((n,line)=>n+(line.readings||[]).filter(r=>r.provider==='audio-kana').length,0);
+        const retained = check.changes.filter(c=>c.retain).length;
+        const pending = check.changes.length-corrected-retained;
+        result.readingCheck = {checked:check.checked, checkedIds:check.checkedIds, corrected, pending, retained};
+        pronunciation.status = !check.checked ? 'skipped' : pending ? 'needs-review' : 'succeeded';
+        pronunciation.message = check.checked
+          ? '已听取 '+check.checked+' 句，自动修正 '+corrected+' 处，待试听 '+pending+' 处'+(retained?'，保留原读音 '+retained+' 处':'')
+          : '未能提取可核对的日语片段，保留词典注音';
+      } catch (error) {
+        signal.throwIfAborted();
+        result.readingCheck = {error:error.message};
+        pronunciation.status = 'needs-review';
+        pronunciation.message = '音频核对未完成，已保留词典注音和演唱时间，可在校对页重试';
+      }
     });
     signal.throwIfAborted();
     // 长任务期间用户可能替换了磁盘上的视频文件，结束前再对一次哈希。

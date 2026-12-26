@@ -1,4 +1,5 @@
 /** 项目库的批量生成。每个项目独立读写，不能借用窗口当前项目的 state 或保存队列。 */
+import {protectedLine} from '../shared/review-anchors.mjs';
 import {existsSync} from 'node:fs';
 import {generateArtifacts, generationOptions, sameGenerationInput} from './generation.mjs';
 import {projectFolder, readSong, saveSong} from './library.mjs';
@@ -30,7 +31,7 @@ async function generateSong(item, {root, libraryRoot, options, signal, checkMode
   // 仅打开过校对页的初始稿 revision 为 0。保存过手动修改的稿件必须由用户决定是否重做。
   if (generation) {
     const review = song.review?.generationId === generation.id ? song.review : song.reviewHistory?.[generation.id];
-    if (review?.revision > 0 || review?.lines?.some(line => line.confirmed) || song.exportRecord?.generationId === generation.id) {
+    if (review?.revision > 0 || review?.lines?.some(protectedLine) || song.exportRecord?.generationId === generation.id) {
       return {status: 'skipped', reason: '已保存校对或导出，请在项目中确认是否重新生成'};
     }
   }

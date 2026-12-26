@@ -93,6 +93,14 @@ def faster_whisper_device():
     return {"device": "cpu", "compute_type": "int8", "fallback": "未检测到可用的 NVIDIA CUDA，已改用 CPU"}
 
 
+def transcription_options(backend):
+    options = {"language": "ja", "task": "transcribe", "condition_on_previous_text": False,
+               "initial_prompt": None, "word_timestamps": True, "temperature": 0.0}
+    if backend == "mlx":
+        return {**options, "fp16": True, "verbose": False}
+    return {**options, "vad_filter": False}
+
+
 def transcribe_pcm(pcm, model_path):
     """对日语 PCM 音频做本地听写，并返回与 MLX 形状对齐的结果。
 
@@ -109,16 +117,12 @@ def transcribe_pcm(pcm, model_path):
     失败时由后端抛出。CUDA 加载失败会改用 CPU 再试一次。
     """
     backend = asr_backend()
+    options = transcription_options(backend)
     if backend == "mlx":
         from mlx_whisper import transcribe
-        options = {"language": "ja", "task": "transcribe", "condition_on_previous_text": False,
-                   "initial_prompt": None, "word_timestamps": True, "temperature": 0.0,
-                   "fp16": True, "verbose": False}
         return transcribe(pcm, path_or_hf_repo=str(model_path), **options), options
     from faster_whisper import WhisperModel
     device = faster_whisper_device()
-    options = {"language": "ja", "task": "transcribe", "condition_on_previous_text": False,
-               "initial_prompt": None, "word_timestamps": True, "temperature": 0.0, "vad_filter": False}
     try:
         model = WhisperModel(str(model_path), device=device["device"], compute_type=device["compute_type"], local_files_only=True)
     except Exception:

@@ -28,8 +28,8 @@ test('a line can stay alone instead of pairing with the next line',()=>{
   assert.deepEqual(visibleIndexes(solo,ranges,8_700_000,'pair'),[1,2]);
 });
 
-// 倒计时只出现在第一句之前或新段落之前，并提前把即将唱的歌词露出来。
-test('countdown shows lyrics early and only before the first line or a new section',()=>{
+// 倒计时只出现在全曲第一句之前，并提前把即将唱的歌词露出来。
+test('countdown shows lyrics early and only before the first line',()=>{
   assert.deepEqual(countdownState(lines,1_000_000,true),{index:0,remaining:3,side:'left'});
   assert.equal(countdownState(lines,4_000_000,true),null);
   assert.equal(countdownState(lines,7_000_000,true),null);
@@ -41,8 +41,11 @@ test('countdown shows lyrics early and only before the first line or a new secti
     {startUs:15_000_000,endUs:17_000_000},
   ];
   const sectionRanges=section.map(line=>({...line}));
-  assert.deepEqual(countdownState(section,9_000_000,true),{index:1,remaining:3,side:'left'});
-  assert.deepEqual(visibleIndexes(section,sectionRanges,9_000_000,'pair',true),[1,2]);
+  assert.equal(countdownState(section,9_000_000,true),null);
+  assert.deepEqual(visibleIndexes(section,sectionRanges,9_000_000,'pair',true),[]);
+  assert.deepEqual(visibleIndexes(section,sectionRanges,12_000_000,'pair',true),[1,2]);
+  assert.equal(countdownState([{startUs:1_999_999}],0,true),null);
+  assert.equal(countdownState(lines,0,false),null);
 });
 
 // 卡拉 OK 填色默认开启；只有显式写成 karaoke:false 才关闭。
@@ -51,4 +54,15 @@ test('karaoke fill stays on unless it is explicitly turned off',()=>{
   assert.equal(karaokeOn({}),true);
   assert.equal(karaokeOn({karaoke:true}),true);
   assert.equal(karaokeOn({karaoke:false}),false);
+});
+
+test('hold keeps the whole pair until the next lead-in, without a blank frame or overlap',()=>{
+  const display=ranges.map(r=>({...r,startUs:r.startUs-300000}));
+  assert.deepEqual(visibleIndexes(lines,display,9_699_999,'pair'),[0,1]);
+  assert.deepEqual(visibleIndexes(lines,display,9_700_000,'pair'),[2]);
+  assert.deepEqual(visibleIndexes(lines,display,9_500_000,'pair',true,{holdMs:0}),[]);
+  assert.deepEqual(visibleIndexes(lines,display,6_599_999,'single'),[0]);
+  assert.deepEqual(visibleIndexes(lines,display,6_600_000,'single'),[]);
+  assert.deepEqual(visibleIndexes(lines,display,12_800_000,'pair',false,{holdMs:1000}),[2]);
+  assert.deepEqual(visibleIndexes(lines,display,12_800_000,'pair',false,{holdMs:1000,durationUs:12_800_000}),[]);
 });

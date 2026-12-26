@@ -59,8 +59,17 @@
 .generated-lines{max-height:520px;overflow:auto}
 .generated-line{display:grid;grid-template-columns:30px minmax(0,1fr) 170px;gap:16px;align-items:center;padding:18px 0;border-bottom:1px solid #f4d5e3;font-size:17px;line-height:2.2}
 .generated-line rt{font-size:10px;color:#d44878}
+.generated-reading{min-width:0;overflow-wrap:anywhere}
+.generated-reading small{display:block;color:#87511a;font-size:12px;line-height:1.65}
+.generated-reading small.corrected{color:#126958}
 .paragraph-break{border-top:2px solid #f0c9d8;margin-top:14px}
 .line-number{font-size:11px;color:#c08aa0}
 .line-timing{font-size:12px;color:#8a6780;line-height:1.6}
 .line-timing small{display:block;font-size:10px}
 .step-actions>button+button{margin-left:10px}
+.reading-evidence{margin:4px 0;font-size:12px;line-height:1.6;color:var(--ink);font-variant-numeric:tabular-nums}
+.reading-evidence summary{cursor:pointer}
+.reading-evidence p{margin:6px 0}
+.reading-evidence table{border-collapse:collapse;width:100%;max-width:480px;text-align:right}
+.reading-evidence th,.reading-evidence td{padding:4px 2px;border-bottom:1px solid var(--line)}
+.reading-evidence th:first-child,.reading-evidence td:first-child{text-align:left}

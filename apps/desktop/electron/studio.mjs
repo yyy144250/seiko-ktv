@@ -23,12 +23,13 @@ import {generateArtifacts, generationOptions, hashFile, publicGeneration} from '
 import {initialize, checkLibrary, projectFolder, createSong, blank, readSong, saveSong, listSongs, listFolders, collectionOf} from './library.mjs';
 import {attachVideos, songTitle} from './projects.mjs';
 import {runPython} from './python-runner.mjs';
-import {openReview, validateReview, requireExportable, requireCurrentGeneration, reviewIssues} from './review.mjs';
+import {protectedReview, publishReview, openReview, validateReview, requireExportable, reviewIssues} from './review.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
 import {parseSubtitles} from './subtitle-import.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
 import {checkExportPaths, saveSidecar} from './export-files.mjs';
 import {DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
+import {describeSettings, patchSettings, previewAt} from './review-settings.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -284,8 +285,11 @@ export class Studio {
     const state = loaded.state;
     if (!state.video?.metadata?.audioCodec) throw new Error('请先导入带音轨的 MV');
     if (!lyricLines(state.text).length) throw new Error('请先准备歌词');
+    if (options.model!==undefined && !canonicalAsrModel(options.model)) throw new Error('未知的本地对齐模型');
+    if (options.align!==undefined && typeof options.align!=='boolean') throw new Error('align 必须为布尔值');
     const chosen = generationOptions({
       align: options.align !== false,
+      smartAlignment: options.smartAlignment,
       audio: options.audio || (state.importedInstrumental ? 'imported' : 'separate'),
       model: canonicalAsrModel(options.model) || DEFAULT_ASR_MODEL,
     });
@@ -297,10 +301,7 @@ export class Studio {
       storage:loaded.folder, video:state.video, options:chosen, importedCues, importedInstrumental:state.importedInstrumental,
     });
     if (missing.length) throw new Error(message);
-    if (state.review) {
-      state.reviewHistory = {...state.reviewHistory, [state.review.generationId]: state.review};
-      state.review = null;
-    }
+    const snapshot = protectedReview(state);
     const result = await generateArtifacts({
       previousId: previousGenerationId(state), root: this.root,
       storage: loaded.folder,
@@ -312,7 +313,7 @@ export class Studio {
       importedCues,
       importedInstrumental: state.importedInstrumental,
       publish: async generation => {
-        state.generation = generation;
+        publishReview(state, snapshot, generation);
         await this.save(loaded.folder, state);
         const current = generation.phases.find(phase => phase.status === 'running');
         this.progress(current ? current.label + '…' : generation.status);
@@ -321,16 +322,37 @@ export class Studio {
     return publicGeneration(result);
   }
 
-  async reviewShow(idOrName) {
+  async loadReview(idOrName) {
     const loaded = await this.load(idOrName);
     const generation = loaded.state.generation;
     if (!generation) throw new Error('请先生成字幕与伴奏');
-    requireCurrentGeneration(loaded.state, generation.id);
-    if (!loaded.state.review || loaded.state.review.generationId !== generation.id) {
-      loaded.state.review = openReview(loaded.state, generation.id);
-      loaded.state.reviewHistory = {...loaded.state.reviewHistory, [generation.id]: loaded.state.review};
-      await this.save(loaded.folder, loaded.state);
-    }
+    const previous = loaded.state.review;
+    const review = openReview(loaded.state, generation.id);
+    loaded.state.review = review;
+    return {...loaded, migrated: previous?.generationId!==generation.id || previous.revision!==review.revision};
+  }
+
+  async saveReview({state, folder}) {
+    state.reviewHistory = {...state.reviewHistory, [state.review.generationId]: state.review};
+    await this.save(folder, state);
+  }
+
+  async reviewSettings(idOrName, args) {
+    const loaded = await this.loadReview(idOrName);
+    const {state} = loaded;
+    if (args.patch!==undefined) state.review = patchSettings(state, args);
+    if (args.patch!==undefined) await this.saveReview(loaded);
+    return describeSettings(state.review, state.generation, state.video);
+  }
+
+  async reviewPreview(idOrName, atMs) {
+    const {state} = await this.loadReview(idOrName);
+    return previewAt(state.review, state.video.metadata.durationUs, atMs);
+  }
+
+  async reviewShow(idOrName) {
+    const loaded = await this.loadReview(idOrName);
+    if (loaded.migrated) await this.saveReview(loaded);
     const issues = reviewIssues(loaded.state.review, loaded.state.video.metadata.durationUs);
     return {
       project: publicSong(loaded.state, collectionOf(this.config.root, loaded.folder)),
@@ -344,8 +366,7 @@ export class Studio {
     const loaded = await this.load(idOrName);
     if (!loaded.state.review) loaded.state.review = openReview(loaded.state, review?.generationId || loaded.state.generation?.id);
     loaded.state.review = validateReview(loaded.state, review);
-    loaded.state.reviewHistory = {...loaded.state.reviewHistory, [loaded.state.review.generationId]: loaded.state.review};
-    await this.save(loaded.folder, loaded.state);
+    await this.saveReview(loaded);
     return this.reviewShow(idOrName);
   }
 
@@ -433,6 +454,8 @@ export async function runStudioCommand(studio, command, args = {}, signal) {
     case 'instrumental.import': return studio.importInstrumental(args.project, args.path, signal);
     case 'generate': return studio.generate(args.project, args, signal);
     case 'review.show': return studio.reviewShow(args.project);
+    case 'review.settings': return studio.reviewSettings(args.project, args);
+    case 'review.preview': return studio.reviewPreview(args.project, args.atMs);
     case 'review.apply': return studio.reviewApply(args.project, args.review);
     case 'export.video': return studio.exportVideo(args.project, args.out, {allowUnreviewed: args.allowUnreviewed === true}, signal);
     case 'export.sidecar': return studio.exportSidecar(args.project, args.kind, args.out, signal);

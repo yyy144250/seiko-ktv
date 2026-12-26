@@ -16,3 +16,43 @@ def test_macos_runtime_keeps_unix_binary_names(monkeypatch):
     monkeypatch.setattr("kana_engine.runtime.sys.platform", "darwin")
     assert executable_name("ffmpeg") == "ffmpeg"
     assert libass_filenames() == ("libass.9.dylib",)
+
+
+def test_source_tools_resolve_without_shell_path(tmp_path, monkeypatch):
+    from kana_engine import runtime
+
+    monkeypatch.setattr(runtime, "resource_root", lambda: tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("KANA_FFMPEG", raising=False)
+    monkeypatch.delenv("KANA_FFPROBE", raising=False)
+
+    def tool(directory, name):
+        file = tmp_path / ".local" / directory / executable_name(name)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"fixture")
+        file.chmod(0o755)
+        return str(file.resolve())
+
+    probe = tool("bin", "ffprobe")
+    ffmpeg = tool("native", "ffmpeg")
+    assert runtime.executable("ffmpeg") == ffmpeg
+    assert runtime.executable("ffprobe") == probe
+    preferred = tool("native", "ffprobe")
+    assert runtime.executable("ffprobe") == preferred
+    monkeypatch.setenv("KANA_FFPROBE", probe)
+    assert runtime.executable("ffprobe") == probe
+
+
+def test_frozen_runtime_does_not_search_development_bin(tmp_path, monkeypatch):
+    import pytest
+    from kana_engine import runtime
+
+    monkeypatch.setattr(runtime, "resource_root", lambda: tmp_path)
+    monkeypatch.setattr(runtime.sys, "frozen", True, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("KANA_FFPROBE", raising=False)
+    file = tmp_path / ".local/bin" / executable_name("ffprobe")
+    file.parent.mkdir(parents=True)
+    file.touch(mode=0o755)
+    with pytest.raises(runtime.EngineError, match="Missing ffprobe"):
+        runtime.executable("ffprobe")

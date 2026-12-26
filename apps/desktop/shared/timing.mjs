@@ -5,6 +5,13 @@
 
 /** 默认字幕提前量：300 毫秒。 */
 export const DEFAULT_LEAD_IN_MS = 300;
+export const DEFAULT_HOLD_MS = 600;
+
+/** 唱完后最多停留的毫秒数。只延长整组字幕的可见时间。 */
+export function holdMs(value = DEFAULT_HOLD_MS) {
+  if (!Number.isInteger(value) || value < 0 || value > 1500) throw new Error('字幕停留须为 0–1500 毫秒的整数');
+  return value;
+}
 /** 校验并返回提前量。`undefined` 回落到默认值；非法值抛错。 */
 export function leadInMs(value) {
   if (value === undefined) return DEFAULT_LEAD_IN_MS;

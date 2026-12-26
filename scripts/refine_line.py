@@ -26,11 +26,44 @@ from kana_engine.runtime import executable, run
 from kana_engine.readings import propose
 
 
+def refine_groups(data):
+    """One model per range, with separate crops between fixed time boundaries."""
+    import os
+    import align_local
+    from kana_engine.asr import load_aligner, resolve_model_path
+    from kana_engine.alignment import map_aligned_lines
+    from kana_engine.smart_alignment import align_slice
+
+    cache = Path(os.environ.get("KANA_MODEL_DIR", ".local/models")) / "asr"
+    model_path = resolve_model_path(data["model"], cache, download=False)
+    pcm = align_local.decode_audio(Path(data["audio"]))
+    duration = round(len(pcm)/16000*1e6)
+    model, _ = load_aligner(model_path)
+    cues, previous = [], 0
+    for group in data["groups"]:
+        lines = group["lines"]
+        start, end = group["startUs"], group["endUs"]
+        if not lines or not previous <= start < end <= duration+50_000:
+            raise ValueError("校准区间越界或重叠")
+        segments = align_slice(model, pcm, lines, start, min(end, duration))
+        rows = map_aligned_lines(lines, segments, duration)
+        for row in rows:
+            if not max(start, previous) <= row["startUs"] < row["endUs"] <= end:
+                raise ValueError("校准候选越界或重叠，已保留原时间")
+            previous = row["endUs"]
+        cues.extend(rows)
+    return cues
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('request',type=Path)
     args=parser.parse_args()
     data=json.loads(args.request.read_text(encoding="utf-8"))
+    if 'groups' in data:
+        cues = refine_groups(data)
+        (args.request.parent/'proposal.json').write_text(json.dumps(cues, ensure_ascii=False, indent=2), encoding='utf-8')
+        return
     line=data['line']; start,end=data['startUs'],data['endUs']
     if not 0 <= start < end or end-start>60_000_000:
         raise ValueError('局部时间窗口需在 60 秒内')

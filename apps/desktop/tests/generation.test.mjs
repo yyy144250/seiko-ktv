@@ -31,6 +31,7 @@ test('readings-only skips all audio work, keeps repeated occurrences and persist
   assert.equal(result.lines[1].paragraphBreakBefore, true);
   assert.equal(result.phases[2].status, 'skipped');
   assert.equal(result.phases[3].status, 'skipped');
+  assert.equal(result.phases[4].status, 'skipped');
   assert.equal(sameGenerationInput(result,input.video,input.text), true);
   assert.equal(sameGenerationInput(result,input.video,input.text+'changed'), false);
   assert.equal(sameGenerationInput(result,{...input.video,id:'new'},input.text), false);
@@ -158,4 +159,249 @@ test('preflight validates an imported track offline and respects cancellation',a
   await assert.rejects(check(input),/时长不一致/);
   controller.abort();
   await assert.rejects(check(input),{name:'AbortError'});
+});
+
+async function diagnosticFixture(transcribe) {
+  const input = await fixture();
+  input.diagnoseAlignment = true;
+  input.options.align = true;
+  const controller = new AbortController();
+  input.signal = controller.signal;
+  const calls = [];
+  input.runPython = async (script, args, signal) => {
+    calls.push({script, args});
+    assert.equal(signal, input.signal);
+    if (script === 'generate_readings.py') return readings(script, args);
+    if (script === 'prepare_audio.py') return mkdir(args[1]);
+    if (script === 'transcribe_local.py') return transcribe(args, controller);
+    assert.equal(script, 'align_local.py');
+    const lines = JSON.parse(await readFile(args[1], 'utf8'));
+    await mkdir(args[2]);
+    await writeFile(path.join(args[2], 'report.json'), JSON.stringify({status:'needs-review'}));
+    await writeFile(path.join(args[2], 'candidates.json'), JSON.stringify(lines.map((line, i) =>
+      ({...line, startUs:i*1000000, endUs:(i+1)*1000000}))));
+  };
+  return {input, calls};
+}
+
+test('diagnostic ASR is local, reuses verified vocals and keeps global alignment on original audio', async () => {
+  const {input, calls} = await diagnosticFixture(async args => {
+    await mkdir(args[1]);
+    await writeFile(path.join(args[1], 'report.json'), JSON.stringify({segments:1, coarseCache:{hit:true}}));
+  });
+  const previous = path.join(input.storage, 'generations/previous');
+  const stems = path.join(previous, 'stems');
+  await mkdir(stems, {recursive:true});
+  const artifacts = [];
+  for (const file of ['vocals.wav', 'instrumental.wav']) {
+    await writeFile(path.join(stems, file), 'fixture');
+    artifacts.push({file, channels:2, samples:80000, sampleRate:16000, sha256:input.video.metadata.sha256});
+  }
+  await writeFile(path.join(previous, 'result.json'), JSON.stringify({videoSha256:input.video.metadata.sha256,
+    phases:[{id:'separation',status:'succeeded'}]}));
+  await writeFile(path.join(stems, 'report.json'), JSON.stringify({artifacts, model:SEPARATOR_MODEL,
+    modelFiles:{[SEPARATOR_MODEL]:input.video.metadata.sha256}}));
+  const result = await generateArtifacts(input);
+  assert.equal(result.status, 'needs-review');
+  assert.equal(result.coarse.cacheHit, true);
+  const asr = calls.find(c => c.script === 'transcribe_local.py').args;
+  assert.equal(asr[0], path.join(stems, 'vocals.wav'));
+  assert.equal(asr.at(-1), input.video.metadata.sha256);
+  assert.equal(asr.includes('--download-model'), false);
+  assert.equal(calls.at(-1).args[0], path.join(result.directory, 'prepared/audio.wav'));
+  assert.equal(calls.at(-1).args[1], path.join(result.directory, 'readings.json'));
+  assert.deepEqual(calls.at(-1).args.slice(-2), ['--coarse-candidates', path.join(result.directory, 'coarse/candidates.json')]);
+  assert.deepEqual(result.lines.map(l => l.surface), ['今日は晴れ', '今日は晴れ']);
+});
+
+test('diagnostic failure records reason and still runs global alignment, cancellation stops it', async () => {
+  for (const abort of [false, true]) {
+    const {input, calls} = await diagnosticFixture(async (args, controller) => {
+      if (abort) controller.abort();
+      throw new Error('ASR unavailable');
+    });
+    const result = await generateArtifacts(input);
+    assert.equal(result.status, abort ? 'cancelled' : 'needs-review');
+    assert.equal(calls.some(c => c.script === 'align_local.py'), !abort);
+    assert.equal(calls[2].args[0], path.join(result.directory, 'prepared/audio.wav'));
+    if (!abort) assert.equal(result.coarse.fallback, 'ASR unavailable');
+  }
+});
+
+test('diagnostics do not run on imported cue timing', async () => {
+  const {input, calls} = await diagnosticFixture(() => assert.fail());
+  input.importedCues = [0,1].map(i => ({surface:'今日は晴れ',startUs:i*1000000,endUs:(i+1)*1000000}));
+  assert.equal((await generateArtifacts(input)).status, 'needs-review');
+  assert.deepEqual(calls.map(c => c.script), ['generate_readings.py']);
+});
+
+test('smart mode is opt-in and supplies a matched input to the worker without requiring separation', async () => {
+  const {input, calls} = await diagnosticFixture(async args => {
+    await mkdir(args[1]);
+    await writeFile(path.join(args[1], 'report.json'), JSON.stringify({segments:2}));
+  });
+  input.diagnoseAlignment = false;
+  input.options.smartAlignment = true;
+  const result = await generateArtifacts(input);
+  assert.equal(result.status, 'needs-review');
+  assert.deepEqual(calls.map(c=>c.script), ['generate_readings.py','prepare_audio.py','transcribe_local.py','align_local.py']);
+  assert.equal(result.coarse.source,'original');
+  assert.equal(result.options.smartAlignment,true);
+  assert.equal(calls.at(-1).args.at(-1),'--smart');
+  assert.equal(calls.at(-1).args.includes('--asr-windows'), false);
+  assert.equal(calls.at(-1).args.includes('--alternate-audio'), false);
+});
+
+const evidence = [DEFAULT_ASR_MODEL,'whisper-large-v3'].map(model=>({
+  model,track:'original',vote:'candidate',margin:1.3,gain:1.1,candidateLogp:-.9,
+}));
+
+async function pronunciationFixture(check, {imported=false, installed=true, publish=async()=>{}}={}) {
+  const input = await fixture();
+  input.options.align = true;
+  input.text = '明日は雨です\n明日は雨です';
+  const controller = new AbortController();
+  const importedCues = imported ? input.text.split('\n').map((surface,i)=>
+    ({surface,startUs:i*2000000,endUs:i*2000000+1500000})) : undefined;
+  return generateArtifacts({...input, importedCues, publish, signal:controller.signal, smartAlignment:false, diagnoseAlignment:false,
+    runPython:async (script, args)=>{
+      if (script==='manage_models.py') {
+        assert.deepEqual(args,['list']);
+        return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed}]});
+      }
+      if (script==='prepare_audio.py') return mkdir(args[1]);
+      if (script==='align_local.py') {
+        const lines = JSON.parse(await readFile(args[1],'utf8'));
+        await mkdir(args[2]);
+        await writeFile(path.join(args[2],'report.json'),JSON.stringify({status:'needs-review'}));
+        return writeFile(path.join(args[2],'candidates.json'), JSON.stringify(lines.map((line,i)=>
+          ({...line,startUs:i*2000000,endUs:i*2000000+1500000}))));
+      }
+      assert.equal(script,'generate_readings.py');
+      const lines = JSON.parse(await readFile(args[0],'utf8'));
+      if (!args.includes('--check-audio')) return writeFile(args[1],JSON.stringify(lines.map(line=>({...line,
+        readings:[{start:0,end:2,reading:'あす',provider:'fugashi-unidic-lite'}]}))));
+      assert.equal(args.at(-1),DEFAULT_ASR_MODEL);
+      assert.equal(path.basename(args[3]),imported?'video.mp4':'audio.wav');
+      const report = check(lines,controller);
+      await writeFile(args[1],JSON.stringify(report));
+    }});
+}
+
+test('timed audio check applies only strong variants and keeps proposals by occurrence',async()=>{
+  const stages=[];
+  const result = await pronunciationFixture(lines=>{
+    assert.deepEqual(lines.map(l=>l.startUs),[0,2000000]);
+    return {checked:2,checkedIds:lines.map(l=>l.id),changes:lines.map(({id,surface},i)=>({id,surface,word:'明日',start:0,end:2,
+      before:'あす',reading:'あした',strong:i===0,reason:i===0?'supported':'incomplete',evidence:i===0?evidence:[]}))};
+  },{publish:async generation=>{
+    const running=generation.phases.find(p=>p.status==='running');
+    if(running) stages.push(running.id);
+    if(running?.id==='pronunciation') {
+      assert.ok(generation.lines.every(line=>line.timing.valid));
+      assert.equal(generation.lines[0].readings[0].reading,'あす');
+    }
+  }});
+  assert.deepEqual(stages,['media','readings','separation','alignment','pronunciation']);
+  assert.equal(result.phases.at(-1).status,'needs-review');
+  assert.match(result.phases.at(-1).message,/自动修正 1 处，待试听 1 处/);
+  assert.equal(result.status,'needs-review');
+  assert.deepEqual(result.readingCheck,{checked:2,checkedIds:result.lines.map(l=>l.id),corrected:1,pending:1,retained:0});
+  assert.deepEqual(result.lines.map(l=>l.readings[0].reading),['あした','あす']);
+  assert.equal(result.lines[0].readings[0].provider,'audio-kana');
+  assert.equal(result.lines[1].readingChanges[0].strong,false);
+  const dictionary = JSON.parse(await readFile(path.join(result.directory,'readings.json'),'utf8'));
+  assert.equal(dictionary[0].readings[0].reading,'あす');
+});
+
+test('imported times allow optional local kana verification without alignment or downloads',async()=>{
+  for (const installed of [true,false]) {
+    let checks=0;
+    const result=await pronunciationFixture(lines=>{
+      checks++;
+      const {id,surface}=lines[0];
+      return {checked:2,checkedIds:lines.map(l=>l.id),changes:[
+        {id,surface,word:'明日',start:0,end:2,before:'あす',reading:'あした',strong:false,reason:'no-word-time',evidence}]};
+    },{imported:true,installed});
+    assert.equal(result.status,'needs-review');
+    assert.equal(checks,installed?1:0);
+    assert.equal(result.phases.at(-1).status,installed?'needs-review':'skipped');
+    assert.equal(result.lines[0].readings[0].reading,'あす');
+    assert.deepEqual(result.lines.map(l=>[l.timing.startUs,l.timing.endUs]),[[0,1500000],[2000000,3500000]]);
+  }
+});
+
+test('audio failure or stale suggestions keep dictionary readings and timing',async()=>{
+  for(const check of [()=>{throw Error('offline')},()=>({checked:2,changes:[{id:'stale'}]})]) {
+    const result = await pronunciationFixture(check);
+    assert.equal(result.status,'needs-review');
+    assert.ok(result.readingCheck.error);
+    assert.equal(result.phases[3].status,'needs-review');
+    assert.match(result.phases[4].message,/已保留词典注音/);
+    assert.equal(result.lines[0].readings[0].reading,'あす');
+    assert.ok(result.lines[0].timing.valid);
+  }
+});
+
+test('abort during kana check stops generation without applying changes',async()=>{
+  const result = await pronunciationFixture((lines,controller)=>{
+    controller.abort();
+    return {checked:2,changes:[]};
+  });
+  assert.equal(result.status,'cancelled');
+  assert.equal(result.phases.at(-1).status,'cancelled');
+  assert.equal(result.phases[3].status,'needs-review');
+  assert.equal(result.lines[0].readings[0].reading,'あす');
+});
+
+test('a strong flag without distinct acoustic checks cannot edit the draft',async()=>{
+  const result = await pronunciationFixture(lines=>({
+    checked:2, checkedIds:lines.map(line=>line.id), changes:[{
+      id:lines[0].id,surface:lines[0].surface,word:'明日',start:0,end:2,before:'あす',reading:'あした',
+      strong:true, reason:'supported',evidence:[evidence[0],evidence[0]]
+    }]
+  }));
+  assert.match(result.readingCheck.error,/依据/);
+  assert.equal(result.lines[0].readings[0].reading,'あす');
+});
+
+test('evidence supporting the original is shown separately from pending suggestions',async()=>{
+  const result = await pronunciationFixture(lines=>({
+    checked:2,checkedIds:lines.map(line=>line.id),changes:[{
+      id:lines[0].id,surface:lines[0].surface,word:'明日',start:0,end:2,before:'あす',reading:'あした',
+      strong:false,reason:'original',retain:true,evidence:evidence.map(row=>({...row,vote:'original',margin:-2}))
+    }]
+  }));
+  assert.equal(result.readingCheck.retained,1);
+  assert.equal(result.readingCheck.pending,0);
+  assert.equal(result.readingCheck.corrected,0);
+  assert.equal(result.lines[0].readings[0].reading,'あす');
+});
+
+test('whole-track alignment checks suspicious gaps locally and keeps the global pass on failure',async()=>{
+  for (const fail of [true,false]) {
+    const {input}=await diagnosticFixture(async args=>{
+      await mkdir(args[1]);
+      await writeFile(path.join(args[1],'report.json'),JSON.stringify({segments:2}));
+    });
+    const run=input.runPython;
+    input.smartAlignment=input.diagnoseAlignment=false;
+    let checked=false;
+    input.runPython=async(script,args,signal)=>{
+      const result=await run(script,args,signal);
+      if(script!=='align_local.py') return result;
+      const retry=args.includes('--recover-from');
+      if(retry){
+        checked=true;
+        assert.ok(args.includes('--coarse-candidates'));
+        if(fail) throw new Error('unavailable');
+      }
+      await writeFile(path.join(args[2],'report.json'),JSON.stringify({
+        status:'needs-review',mode:retry?'global-repaired':'global-known-text',needsLocalCheck:!retry}));
+    };
+    const generation=await generateArtifacts(input);
+    assert.ok(checked);
+    assert.equal(generation.alignmentReport.mode,fail?'global-known-text':'global-repaired');
+    assert.equal(generation.status,'needs-review');
+  }
 });

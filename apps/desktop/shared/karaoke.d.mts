@@ -20,6 +20,7 @@ export function visibleIndexes(
   positionUs: number,
   layout: 'single' | 'pair',
   countdownEnabled?: boolean,
+  options?: {holdMs?: number; durationUs?: number},
 ): number[];
 export function countdownState(
   lines: {startUs: number | null; endUs: number | null; pairWithNext?: boolean; paragraphBreakBefore?: boolean}[],

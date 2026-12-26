@@ -5,9 +5,11 @@
  * 时间单位均为微秒。`layout` 缺省按 `pair`；`karaoke`/`countdown` 缺省视为开启。
  */
 
+import {holdMs} from './timing.mjs';
+
 /** 倒计时最多 4 个圆点。 */
 export const COUNTDOWN_DOTS = 4;
-/** 与上一句间隔至少 2 秒才可能出现倒计时。 */
+/** 前奏至少 2 秒才显示开场倒计时。 */
 export const COUNTDOWN_MIN_GAP_US = 2_000_000;
 /** 每个圆点对应 1 秒。 */
 export const COUNTDOWN_DOT_US = 1_000_000;
@@ -43,14 +45,9 @@ export function startsSection(lines, index) {
   return !!lines[index]?.paragraphBreakBefore || lineGapUs(lines, index) >= COUNTDOWN_SECTION_GAP_US;
 }
 
-/**
- * 倒计时资格：间隔至少 2 秒，且是第一句或新段落第一句。
- * 圆点只出现在这些位置，避免每句开唱前都闪一下。
- */
+/** 只有全曲第一句参加倒计时，段落边界仅影响双句排版。 */
 export function countdownEligible(lines, index) {
-  const gap = lineGapUs(lines, index);
-  if (gap < COUNTDOWN_MIN_GAP_US) return false;
-  return index === 0 || startsSection(lines, index);
+  return index === 0 && lineGapUs(lines, 0) >= COUNTDOWN_MIN_GAP_US;
 }
 
 /**
@@ -98,20 +95,20 @@ function groupAppearUs(lines, ranges, group, countdownEnabled) {
 }
 
 /**
- * 当前播放位置应显示的行下标。一组从 appear 起显示，直到本组结束或下一组出现。
+ * 整组唱完后短暂停留，最晚在下一组出现或视频结束时收起。填色使用原来的演唱时间。
  */
-export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabled = false) {
+export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabled = false, options = {}) {
   const shown = [];
+  const holdUs = holdMs(options.holdMs) * 1000;
   const groups = pairGroups(lines, layout);
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
     const group = groups[groupIndex];
-    const first = ranges[group[0]];
     const last = ranges[group[group.length - 1]];
     const appear = groupAppearUs(lines, ranges, group, countdownEnabled);
     if (appear == null || last?.endUs == null) continue;
     const next = groups[groupIndex + 1];
     const nextAppear = next ? groupAppearUs(lines, ranges, next, countdownEnabled) : null;
-    const until = nextAppear == null ? last.endUs : Math.min(last.endUs, nextAppear);
+    const until = Math.min(last.endUs + holdUs, nextAppear ?? Infinity, options.durationUs ?? Infinity);
     if (positionUs >= appear && positionUs < until) shown.push(...group);
   }
   return shown;
@@ -122,14 +119,8 @@ export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabl
  * 未开启或不在倒计时窗口内返回 `null`。
  */
 export function countdownState(lines, positionUs, enabled, layout = 'pair') {
-  if (!enabled) return null;
-  for (let index = 0; index < lines.length; index++) {
-    const plan = countdownPlan(lines, index);
-    if (!plan || positionUs < plan.startUs || positionUs >= plan.endUs) continue;
-    const remaining = Math.max(1, Math.min(plan.dots, Math.ceil((plan.endUs - positionUs) / COUNTDOWN_DOT_US)));
-    const group = pairGroups(lines, layout).find(item => item.includes(index)) || [index];
-    const side = group.length === 1 ? 'center' : group[0] === index ? 'left' : 'right';
-    return {index, remaining, side};
-  }
-  return null;
+  const plan = enabled && countdownPlan(lines, 0);
+  if (!plan || positionUs < plan.startUs || positionUs >= plan.endUs) return null;
+  const remaining = Math.min(plan.dots, Math.ceil((plan.endUs - positionUs) / COUNTDOWN_DOT_US));
+  return {index:0, remaining, side:pairsWithNext(lines, 0, layout) ? 'left' : 'center'};
 }

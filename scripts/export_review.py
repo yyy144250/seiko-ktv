@@ -152,8 +152,11 @@ def build_project(snapshot, directory):
         edited=line['surface']!=prior.get('surface') or len(source_ids)!=1
         readings=[]
         for j,r in enumerate(line['readings']):
-            manual=edited or not any(all(old.get(k)==r[k] for k in ('start','end','reading')) for old in prior.get('readings',[]))
-            readings.append({'id':f'reading-{i}-{j}',**r,'source':provenance('manual' if manual else 'dictionary',manual),'confirmed':confirmed,'locked':confirmed})
+            match = next((old for old in prior.get('readings', [])
+                          if all(old.get(k) == r[k] for k in ('start', 'end', 'reading'))), None)
+            manual = edited or match is None
+            kind = 'manual' if manual else 'asr' if match.get('provider') == 'audio-kana' else 'dictionary'
+            readings.append({'id':f'reading-{i}-{j}',**r,'source':provenance(kind,manual),'confirmed':confirmed,'locked':confirmed})
         project['lines'].append({'id':line['id'],'order':i,'surface':line['surface'],'paragraphBreakBefore':line['paragraphBreakBefore'],
           'pairWithNext':i+1<len(review['lines']) and line.get('pairWithNext', True) is not False,
           'readings':readings,'status':'reviewed' if confirmed else 'draft','issues':[] if confirmed else ['review-required'],
@@ -184,20 +187,24 @@ def main():
     snapshot = json.loads(args.snapshot.read_text(encoding="utf-8"))
     project = build_project(snapshot, args.snapshot.parent)
     review = snapshot['review']
-    starts = {line['id']: line['startUs'] for line in review['lines']} if review.get('karaoke') is not False else None
-    fill_words = review_fill_words(review) if starts is not None else None
+    karaoke = review.get('karaoke') is not False
+    starts = {line['id']: line['startUs'] for line in review['lines']}
+    fill_words = review_fill_words(review) if karaoke else None
     overlays = review_overlays(review)
+    # Frozen snapshots from before the hold setting retain their original ends.
+    layout_options = dict(vocal_starts=starts, fill_words=fill_words, overlays=overlays,
+                          karaoke=karaoke, hold_ms=review.get('holdMs', 0))
     project_path=args.snapshot.parent/'project.json'
     if project_path.is_symlink() or project_path.exists():
         project_path = project_path.with_name(f'project-{uuid4().hex}.json')
     write_new(project_path, json.dumps(project,ensure_ascii=False,indent=2))
     if args.check_only or args.layout_out:
-        layout, ass, _ = build_layout(project_path, vocal_starts=starts, fill_words=fill_words, overlays=overlays)
+        layout, ass, _ = build_layout(project_path, **layout_options)
     if args.layout_out:
         write_new(args.layout_out, json.dumps(layout, ensure_ascii=False, indent=2))
         write_new(args.layout_out.with_suffix('.ass'), ass)
     if not args.check_only:
-        result=export_video(project_path,args.destination,vocal_starts=starts,fill_words=fill_words,overlays=overlays)
+        result=export_video(project_path,args.destination,**layout_options)
     else: result={'layoutValid':True,'lines':len(project['lines']),'layout':layout}
     print(json.dumps(result))
 

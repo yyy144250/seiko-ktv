@@ -28,12 +28,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runPython as executePython } from './python-runner.mjs';
-import { generateArtifacts, generationOptions, publicGeneration, hashFile } from './generation.mjs';
+import { generateArtifacts, generationOptions, publicGeneration, hashFile, transcriptionCacheArgs } from './generation.mjs';
+import {checkAudioReadings} from './reading-check.mjs';
+import {installPreviewPermissions} from './preview-permissions.mjs';
 import {generateBatch} from './batch-generation.mjs';
 import {createGenerationPreflight, requireAsrModel} from './generation-preflight.mjs';
 import { cleanText, lyricLines, validateProfile, publicProfile, textDigest } from './domain.mjs';
 import { requestModel } from './model-client.mjs';
-import { openReview, validateReview, requireExportable, requireCurrentGeneration } from './review.mjs';
+import {planRange, applyTimingProposal} from '../shared/review-anchors.mjs';
+import { openReview, validateReview, requireExportable, requireCurrentGeneration, protectedReview, publishReview } from './review.mjs';
 import { fileResponse } from './media-stream.mjs';
 import { parseSubtitles } from './subtitle-import.mjs';
 import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
@@ -63,7 +66,7 @@ const root = app.isPackaged ? process.resourcesPath : path.resolve(here, '../../
 let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
 process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
 process.env.KANA_WORK_DIR=storage;
-// 打包后把随 worker 分发的 native 工具 prepend 到 PATH；开发态则接入仓库 .local/native。
+// 打包后把随 worker 分发的 native 工具 prepend 到 PATH；开发态接入仓库 .local/native 和 .local/bin。
 if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker','_internal','native')+path.delimiter+process.env.PATH;
 else applyNativeRuntime(root);
 mkdirSync(storage, {recursive: true, mode: 0o700});
@@ -315,10 +318,10 @@ try {
 window = new BrowserWindow({width: 1260, height: 860, minWidth: 950, minHeight: 660,
   title: 'seiko', backgroundColor: '#f7f8fa', icon: path.join(root, 'resources/macos/seiko.png'),
   webPreferences: {preload: path.join(here, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true}});
-// 禁止页面 window.open、禁止导航离开本地 UI、拒绝所有权限请求（摄像头、通知等）。
+// 禁止弹窗和外部导航，仅放行本地主页面的全屏请求。
 window.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
 window.webContents.on('will-navigate', (event, url) => { if (url !== uiUrl) event.preventDefault(); });
-window.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+installPreviewPermissions(window.webContents, uiUrl);
 // 页面若因未保存修改拦截关闭，弹出确认框。选「关闭并放弃」才真正允许 unload。
 window.webContents.on('will-prevent-unload', event => {
   const answer = dialog.showMessageBoxSync(window, {type: 'question', buttons: ['返回工作区', '关闭并放弃未保存修改'],
@@ -624,21 +627,30 @@ handle('generation:start', input => task(async signal => {
   });
   if(missing.length)throw new Error(message);
   if(input.videoId !== state.video?.id || input.revision !== state.revision)throw new Error('素材或歌词已变化，请重新生成');
+  let snapshot;
+  try { snapshot = protectedReview(state); }
+  catch (error) {
+    if (error.code !== 'PROTECTED_INPUT_CHANGED') throw error;
+    const answer = await dialog.showMessageBox(window, {type:'warning', defaultId:0, cancelId:0,
+      buttons:['取消','归档旧稿并重新生成'], message:'当前输入与已保护的校对稿不一致',
+      detail:'新候选无法沿用原稿的确认与时间锁。旧稿将保留在项目历史中。'});
+    if (answer.response !== 1) throw new Error('已取消生成，旧校对稿未修改');
+    signal.throwIfAborted();
+  }
   const result = await generateArtifacts({root, storage, previousId:previousGenerationId(state), video: structuredClone(state.video), text: state.text, options, signal, runPython, importedCues,
+    onProgress:update=>progress(update.message),
     importedInstrumental: state.importedInstrumental,
     publish: async result => {
       await transaction(() => {
-        if(state.review) {
-          state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
-          state.review=null;
-        }
+        if (input.videoId !== state.video?.id || input.revision !== state.revision || cleanText(input.text) !== state.text)
+          throw new Error('素材或歌词已变化，已停止写入候选');
         delete state.recoveredFromBackup;
-        state.generation = result;
+        publishReview(state, snapshot, result);
       });
       if (!window.isDestroyed()) window.webContents.send('generation:progress', publicGeneration(result));
       const current = result.phases.find(p => p.status === 'running');
-      const hints={media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…'};
-      progress(current ? (hints[current.id]||current.label+'…') : '');
+      const hints={media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…',pronunciation:'正在按音频核对平假名…'};
+      progress(current ? (current.message||hints[current.id]||current.label+'…') : '');
     },
   }).catch(error=>{
     // 最后一笔落盘失败也要解锁本次任务，允许用户腾出空间后重试。
@@ -665,9 +677,16 @@ async function accessResult(directory) { await stat(path.join(directory, 'result
 async function runAgentCommand(command, args, onProgress) {
   let finishAgent;
   if (uiDirty) throw new Error('窗口里有未保存修改，请先保存再让 AI 操作');
+  // Reading a timestamp or settings must not invalidate a playing video's URL.
+  if (command==='review.preview' || (command==='review.settings' && args.patch===undefined)) {
+    if (blockingTask() || agentBusy) throw new Error(busyMessage());
+    await saving;
+    return runStudioCommand(new Studio({root,base}),command,args);
+  }
   const labels = {
     'video.import': '检测素材', 'video.relocate': '重新定位 MV', 'instrumental.import': '导入伴奏',
     generate: '生成字幕与伴奏', 'export.video': '导出视频', 'export.sidecar': '导出字幕或伴奏',
+    'review.settings': args.patch ? '更新字幕设置' : '查看字幕设置', 'review.preview': '核对字幕显示时间',
   };
   await withTaskGate(async () => {
     await stopLayoutIfNeeded();
@@ -733,19 +752,14 @@ handle('review:save', input => transaction(() => {
   state.reviewHistory={...state.reviewHistory,[state.review.generationId]:state.review};
   return state.review;
 }));
-handle('review:refine', input=>task(async signal=>{
+async function reviewAudioTask(input, signal, readingsOnly) {
   const generation=requireCurrentGeneration(state,input.generationId);
-  if(!state.review||state.review.revision!==input.revision)throw new Error('请先保存当前校对');
-  const index=state.review.lines.findIndex(line=>line.id===input.lineId),line=state.review.lines[index];
-  if(!line||line.startUs===null||line.endUs===null||line.startUs>=line.endUs)throw new Error('请先填写本句大致起止时间');
-  // Search the whole gap between neighbors. A start that is several seconds late
-  // cannot be recovered if the window only looks one second before the current time.
-  // 搜索窗口取「上一句结束 ~ 下一句开始」；没有邻句时才在当前时间两侧各扩 1 秒。
-  const previousEnd=state.review.lines[index-1]?.endUs;
-  const nextStart=state.review.lines[index+1]?.startUs;
-  const startUs=Math.max(0,Number.isSafeInteger(previousEnd)?previousEnd:line.startUs-1_000_000);
-  const endUs=Math.min(state.video.metadata.durationUs,Number.isSafeInteger(nextStart)?nextStart:line.endUs+1_000_000);
-  if(startUs>=endUs||endUs-startUs>60_000_000)throw new Error('请先将本句大致时间调整到 60 秒以内，且不与邻句重叠');
+  if(state.review?.generationId!==generation.id||state.review.revision!==input.revision)throw new Error('请先保存当前校对');
+  const {lineId:firstId, lastId=firstId} = input;
+  const review = state.review, video = state.video;
+  const duration = video.metadata.durationUs;
+  const groups = readingsOnly ? null : planRange(review, firstId, lastId, duration);
+  if (await hashFile(video.path,signal) !== video.metadata.sha256) throw new Error('视频已变化，请重新检测素材');
   await requireAsrModel({root,signal,model:generation.options.model});
   const directory=path.join(storage,'refinements',randomUUID());await mkdir(directory,{recursive:true});
   let audio=path.join(storage,'generations',generation.id,'stems/vocals.wav');
@@ -753,12 +767,30 @@ handle('review:refine', input=>task(async signal=>{
     audio=path.join(storage,'generations',generation.id,'prepared/audio.wav');
     try {await stat(audio);}catch{await runPython('prepare_audio.py',[state.video.path,path.join(directory,'prepared')],signal);audio=path.join(directory,'prepared/audio.wav');}
   }
-  const request=path.join(directory,'request.json');
-  await writeFile(request,JSON.stringify({line,startUs,endUs,audio,model:generation.options.model}),{mode:0o600});
-  progress('正在复用已有音轨，只校准选中句子的时间…');
-  await runPython('refine_line.py',[request],signal);signal.throwIfAborted();
-  return JSON.parse(await readFile(path.join(directory,'proposal.json'),'utf8'));
-}), {label:'重新校准本句'});
+  let result;
+  if (readingsOnly) {
+    progress('正在按演唱时间核对平假名…');
+    const originalAudio=generation.artifacts.some(a=>a.name==='vocals.wav') ? video.path : undefined;
+    result = await checkAudioReadings({lines:review.lines, directory, audio, originalAudio, model:generation.options.model,
+      signal, runPython, onProgress:update=>progress(update.message)});
+  } else {
+    const request=path.join(directory,'request.json');
+    await writeFile(request,JSON.stringify({groups,audio,model:generation.options.model}),{mode:0o600});
+    progress('正在校准所选区间，保留已确认和已锁定的时间…');
+    await runPython('refine_line.py',[request],signal);signal.throwIfAborted();
+    result = JSON.parse(await readFile(path.join(directory,'proposal.json'),'utf8'));
+  }
+  if (state.video !== video || state.review !== review || state.generation !== generation ||
+      state.review.revision !== input.revision || await hashFile(video.path,signal) !== video.metadata.sha256)
+    throw new Error('校对稿或视频已变化，请重新校准');
+  signal.throwIfAborted();
+  if (readingsOnly) return result;
+  const proposal = {generationId:generation.id, revision:review.revision, firstId, lastId, cues:result};
+  applyTimingProposal(review, proposal, duration);
+  return proposal;
+}
+handle('review:refine', input=>task(signal=>reviewAudioTask(input,signal,false), {label:'重新校准演唱时间'}));
+handle('review:check-readings', input=>task(signal=>reviewAudioTask(input,signal,true), {label:'按音频核对平假名'}));
 handle('review:layout', input => task(async signal => {
   if(!state.review || input.generationId!==state.review.generationId) throw new Error('请先打开校对');
   try { requireExportable(state,{generationId:state.review.generationId,revision:state.review.revision,allowUnreviewed:true}); }
@@ -934,7 +966,7 @@ handle('audio:transcribe', input => task(async signal => {
   if (input.profileId === 'local') {
     const localModel = canonicalAsrModel(input.localModel);
     progress('本地模型正在识别日语演唱…');
-    await runPython('transcribe_local.py', [audio, path.join(job, 'asr'), '--model', localModel]);
+    await runPython('transcribe_local.py', [audio, path.join(job, 'asr'), '--model', localModel, ...transcriptionCacheArgs(storage, video)], signal);
     const text = cleanText(await readFile(path.join(job, 'asr/lyrics.txt'), 'utf8'));
     if (signal.aborted) throw new Error('任务已取消');
     if (!text.trim()) throw new Error('本地模型没有识别出歌词，请尝试其他模型或粘贴歌词');

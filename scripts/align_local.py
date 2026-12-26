@@ -30,11 +30,41 @@ import time
 import numpy as np
 
 from kana_engine.alignment import map_aligned_lines
+from kana_engine.alignment_quality import needs_local_check
 from kana_engine.asr import alignment_provider, load_aligner, resolve_model_path
 from kana_engine.errors import EngineError
+from kana_engine.lyrics_matching import match_lyrics
 from kana_engine.models import DEFAULT_ASR_MODEL
+from kana_engine.smart_alignment import ALIGN_OPTIONS, WINDOW_OPTIONS, smart_align, smart_candidates
 from kana_engine.project import digest
 from kana_engine.runtime import executable, run
+
+
+def diagnose_windows(lines, candidates_path, duration_us, output):
+    """Keep rough windows separate from alignment output, including on failure."""
+    try:
+        if not candidates_path.is_file():
+            return {"status": "fallback", "reason": "missing-candidates"}
+        candidates = json.loads(candidates_path.read_text(encoding="utf-8"))
+        report = match_lyrics(lines, candidates, duration_us)
+        (output / "matches.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        status = ({"status": "fallback", "reason": "no-matched-windows"}
+                  if report["unmatched"] == len(lines) else {"status": "diagnostic"})
+        return {**status, "unmatched": report["unmatched"],
+                "rejected": len(report["rejectedSegments"]),
+                "skipped": len(report["skippedSegmentIds"])}
+    except (ValueError, TypeError, KeyError, OSError, AttributeError, RuntimeError, ArithmeticError) as exc:
+        return {"status": "fallback", "reason": type(exc).__name__}
+
+
+def decode_audio(audio):
+    raw = run([executable("ffmpeg"), "-v", "error", "-nostdin", "-i", str(audio.resolve()),
+               "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+    pcm = np.frombuffer(raw, dtype="<f4").copy()
+    if not len(pcm) or not np.isfinite(pcm).all():
+        raise ValueError("Invalid input audio")
+    return pcm
 
 
 def main():
@@ -45,7 +75,17 @@ def main():
     parser.add_argument("--model", default=DEFAULT_ASR_MODEL)
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get('KANA_MODEL_DIR','.local/models'))/'asr')
     parser.add_argument("--asr-windows", action="store_true", help="Constrain each line to its ASR audio window; not standalone global alignment")
+    parser.add_argument("--coarse-candidates", type=Path, help="Compare ASR windows, keep global timing unchanged")
+    parser.add_argument("--smart", action="store_true", help="Experimental segmented alignment with local retries")
+    parser.add_argument("--recover-from", type=Path, help="Retry only drifted occurrences from a global raw.json")
+    parser.add_argument("--alternate-audio", type=Path)
     args = parser.parse_args()
+    if args.smart and not args.coarse_candidates:
+        parser.error("--smart requires --coarse-candidates")
+    if args.recover_from and (args.smart or not args.coarse_candidates):
+        parser.error("--recover-from requires --coarse-candidates without --smart")
+    if args.coarse_candidates and args.asr_windows:
+        parser.error("Diagnostics require global alignment")
     args.output.mkdir(parents=True, exist_ok=False)
     if args.lyrics.suffix == ".json":
         data = json.loads(args.lyrics.read_text(encoding="utf-8"))
@@ -60,34 +100,54 @@ def main():
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     os.environ.setdefault("HF_HOME", str(args.cache.resolve()))
     model_path = resolve_model_path(args.model, args.cache, download=False)
-    raw = run([executable("ffmpeg"), "-v", "error", "-nostdin", "-i", str(args.audio.resolve()),
-               "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
-    pcm = np.frombuffer(raw, dtype="<f4").copy()
-    if not len(pcm) or not np.isfinite(pcm).all():
-        raise ValueError("Invalid input audio")
+    pcm = decode_audio(args.audio)
+    diagnostic = None
+    if args.coarse_candidates:
+        diagnostic = diagnose_windows(lines, args.coarse_candidates, round(len(pcm)/16000*1e6), args.output)
     started = time.monotonic()
     model, device = load_aligner(model_path)
     # A singing spike: avoid default 3-second word cap and speech VAD trimming.
     # 演唱对齐不能套用语音识别的默认：单词最长 3 秒、VAD 静音裁剪都会切坏长音。
-    options = {"original_split": True, "regroup": False, "remove_instant_words": False,
-               "max_word_dur": None, "word_dur_factor": None, "nonspeech_skip": None,
-               "suppress_silence": False, "vad": False, "verbose": False}
-    if args.asr_windows:
+    options = ALIGN_OPTIONS
+    trace = None
+    if args.recover_from:
+        if diagnostic["status"] != "diagnostic":
+            raise ValueError("No reliable windows for recovery")
+        initial = json.loads(args.recover_from.read_text(encoding="utf-8"))["segments"]
+        rows = json.loads((args.output/"matches.json").read_text(encoding="utf-8"))["lines"]
+        segments, trace = smart_align(model, pcm, lines, rows, initial=initial)
+        data = {"segments": segments}
+    elif args.smart and (diagnostic["status"] == "diagnostic" or diagnostic.get("reason") == "no-matched-windows"):
+        alternate = None
+        if args.alternate_audio:
+            try:
+                other = decode_audio(args.alternate_audio)
+                if abs(len(other)-len(pcm)) > 800:
+                    raise ValueError("Alternate track duration mismatch")
+                alternate = other
+            except (RuntimeError, ValueError, OSError, EngineError) as error:
+                diagnostic["alternateError"] = type(error).__name__
+        rows = json.loads((args.output/"matches.json").read_text(encoding="utf-8"))["lines"]
+        segments, trace = smart_align(model, pcm, lines, rows, alternate)
+        data = {"segments": segments}
+    elif args.asr_windows:
         windows = []
+        previous = 0
         for line in lines:
             start, end = line.get("startUs"), line.get("endUs")
-            if start is None or end is None or not 0 <= start < end <= len(pcm)/16000*1e6:
+            if type(start) is not int or type(end) is not int or not previous <= start < end <= len(pcm)/16000*1e6:
                 raise ValueError("ASR windows require valid startUs/endUs on every line")
+            previous = end
             windows.append({"text": line["surface"], "start": start/1e6, "end": end/1e6})
-        options = {"regroup": False, "suppress_silence": False, "vad": False,
-                   "verbose": False, "normalize_text": False}
+        options = WINDOW_OPTIONS
         result = model.align_words(pcm, windows, language="ja", **options)
     else:
         result = model.align(pcm, "\n".join(line["surface"] for line in lines), language="ja", **options)
     elapsed = time.monotonic() - started
-    if result is None:
-        raise EngineError("ALIGNMENT_INCOMPLETE", "No alignment result")
-    data = result.to_dict()
+    if trace is None:
+        if result is None:
+            raise EngineError("ALIGNMENT_INCOMPLETE", "No alignment result")
+        data = result.to_dict()
     (args.output/"raw.json").write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
     report = {"provider": alignment_provider(), "providerVersion": version("stable-ts"),
               "device": device.get("device"), "computeType": device.get("compute_type"),
@@ -96,11 +156,27 @@ def main():
               "modelFiles": {p.name: digest(p) for p in model_path.iterdir() if p.is_file()},
               "audioSha256": digest(args.audio), "lyricsSha256": digest(args.lyrics),
               "durationUs": round(len(pcm)/16000*1e6), "seconds": elapsed,
-              "options": options, "inputLines": len(lines), "outputSegments": len(data["segments"]),
+              "options": options, "inputLines": len(lines), "outputSegments": sum(s is not None for s in data["segments"]),
               "audioAndTextOnly": True, "confirmed": False,
               "mode": "asr-window-refinement" if args.asr_windows else "global-known-text"}
+    if trace:
+        (args.output/"attempts.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
+        report.update(mode=trace["mode"], attempts=len(trace["attempts"]), windowOptions=WINDOW_OPTIONS)
+    if diagnostic:
+        report["coarse"] = diagnostic
     try:
-        candidates = map_aligned_lines(lines, data["segments"], report["durationUs"])
+        mapper = smart_candidates if trace else map_aligned_lines
+        candidates = mapper(lines, data["segments"], report["durationUs"])
+        if not trace and not args.asr_windows and not args.coarse_candidates:
+            report["needsLocalCheck"] = needs_local_check(candidates)
+        if trace:
+            for candidate, issues in zip(candidates, trace["issues"], strict=True):
+                candidate["issues"] = sorted(set(candidate["issues"] + issues))
+            for attempt in trace["attempts"]:
+                if attempt["kind"] == "window-recovery" and attempt.get("selected"):
+                    lo, hi = attempt["target"]
+                    for candidate in candidates[lo:hi]:
+                        candidate["recovered"] = True
         if args.asr_windows:
             for candidate in candidates:
                 candidate["issues"].append("depends-on-asr-window")
