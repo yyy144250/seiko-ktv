@@ -11,6 +11,7 @@ export function editLine(line, patch) {
     if (line[edge+'Locked'] && key in patch && patch[key] !== line[key]) throw new Error('请先解锁演唱时间');
   }
   const next = {...line, ...patch};
+  if (['readings','surface','startUs','endUs','words'].some(key=>key in patch && line[key]!==patch[key])) delete next.mora;
   for (const key of checks) next[key] = patch.confirmed ?? patch[key] ?? (line.confirmed || !!line[key]);
   if ('surface' in patch && patch.surface !== line.surface) {
     next.textConfirmed = next.readingsConfirmed = next.timingConfirmed = false;

@@ -140,3 +140,7 @@
 .kana-diffs>div{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .kana-diffs .text-button{white-space:normal;text-align:left;padding-left:0;min-width:0}
 .kana-diffs button:last-child{flex-shrink:0}
+.mora-panel{margin:14px 0;padding:14px 16px;border-radius:16px;background:#fff6fa;border:1px solid var(--line);font-size:13px}
+.mora-panel .field-row{flex-wrap:wrap;gap:8px}
+.mora-panel button{padding:8px 12px;font-size:12px}
+.mora-panel .help{margin:8px 0 0}

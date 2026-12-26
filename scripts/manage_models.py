@@ -7,7 +7,7 @@
 调用方：Electron 模型面板（`main.mjs` 的 `models:list` / 安装）。
 开发者也可以在终端列出或安装允许名单内的模型。
 
-输入：动作 `list` 或 `install`；install 时 `--model` 必须是公开 ASR 模型或分离模型 ID。
+输入：动作 `list` 或 `install`；install 时 `--model` 必须是公开 ASR、SOFA 或分离模型 ID。
 模型根目录：`$KANA_MODEL_DIR`，否则 `.local/models`。
 输出：stdout JSON，含每个模型的 id/安装状态，以及目录总字节数。
 
@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 
+from kana_engine import sofa_model
 from kana_engine.asr import model_installed, resolve_model_path
 from kana_engine.models import SEPARATOR_MODEL, public_asr_models, resolve_asr_model, separator_model_installed
 
@@ -38,7 +39,10 @@ def main():
     asr_cache=root/'asr'
     requested = None
     if args.action=='install':
-        if args.model==SEPARATOR_MODEL:
+        if args.model==sofa_model.MODEL:
+            requested = sofa_model.MODEL
+            sofa_model.install(root)
+        elif args.model==SEPARATOR_MODEL:
             requested = SEPARATOR_MODEL
             from audio_separator.separator import Separator
             root.joinpath('separator').mkdir(parents=True,exist_ok=True)
@@ -50,6 +54,8 @@ def main():
     for model in public_asr_models():
         models.append({**model,'installed':model_installed(model['id'], asr_cache)})
     models.append({'id':SEPARATOR_MODEL,'name':'本地人声分离','installed':separator_model_installed(root/'separator'),'kind':'separator'})
+    models.append({'id':sofa_model.MODEL,'name':'SOFA 日语歌声 · 精细音拍（约 378 MB）',
+                   'installed':sofa_model.installed(root),'kind':'mora'})
     if requested and not any(model['id'] == requested and model['installed'] for model in models):
         raise ValueError('下载后模型文件仍不完整，请检查缓存或重试')
     print(json.dumps({'models':models,'bytes':sum(p.stat().st_size for p in root.rglob('*') if p.is_file() and not p.is_symlink())}))

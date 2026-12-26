@@ -115,7 +115,7 @@ def timestamp(cs):
     return f"{hours}:{minutes:02}:{seconds:02}.{fraction:02}"
 
 
-def event(text, x, y, size, start=0, end=100, primary=None, fill_cs=None):
+def event(text, x, y, size, start=0, end=100, primary=None, fill_cs=None, *, curve=None, bounds=None):
     """生成一条绝对定位的 ASS Dialogue 事件。
 
     输入：
@@ -139,7 +139,20 @@ def event(text, x, y, size, start=0, end=100, primary=None, fill_cs=None):
         # \\kf 期间：未扫过部分用 SecondaryColour（与唱前静态色相同），
         # 扫过部分用 PrimaryColour（已唱金色）。
         override += f"\\2c&H{rgba[4:]}&\\2a&H{rgba[2:4]}&\\1c&H50D9FF&\\kf{fill_cs}"
-    return f"Dialogue: 0,{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{{{override}}}{escaped(text)}\n"
+    if curve:
+        # Rectangle clips support timed interpolation in libass. Each transition
+        # starts where the previous one finished, so a pause freezes the sweep.
+        left, top, width, height = bounds
+        total = sum(weight for _, _, weight in curve)
+        def clip(part):
+            return (f"\\clip({int(left)-1},{int(top)-1},"
+                    f"{round(left + width*part/total) + (1 if part == total else 0)},{int(top+height)+2})")
+        override += clip(0)
+        done = 0
+        for a, b, weight in curve:
+            done += weight
+            override += f"\\t({(a-start)*10},{(b-start)*10},{clip(done)})"
+    return f"Dialogue: {1 if curve else 0},{timestamp(start)},{timestamp(end)},Default,,0,0,0,,{{{override}}}{escaped(text)}\n"
 
 
 def circle_path(radius):

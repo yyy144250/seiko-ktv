@@ -1,7 +1,8 @@
 /** CLI and MCP share the same field definitions and patch validation. */
-import {FRAME_PRESETS, normalizeStyle, outputFrame} from '../shared/style.mjs';
+import {FONT_SIZE, linkedRubySize, FRAME_PRESETS, normalizeStyle, outputFrame} from '../shared/style.mjs';
 import {DEFAULT_LEAD_IN_MS, DEFAULT_HOLD_MS, displayRanges} from '../shared/timing.mjs';
 import {countdownState, visibleIndexes} from '../shared/karaoke.mjs';
+import {fillPlan} from '../shared/karaoke-fill.mjs';
 import {validateReview} from './review.mjs';
 
 const choice = (description, values) => ({type:'string', enum:values, description});
@@ -17,6 +18,7 @@ export const settingsSchema = fields({
   layout: choice('左右双句或单句居中。双句仍尊重段落、间奏和 pairWithNext', ['pair','single']),
   mode: choice('汉字上方注音或括号注音', ['ruby','parentheses']),
   audio: choice('导出音轨。伴奏须已生成或导入，与当前试听音轨独立', ['original','instrumental']),
+  moraEnabled: flag('启用已计算的精细音拍。缺少音拍时继续用词时间或估算'),
   karaoke: flag('按演唱时间渐进变色'),
   countdown: flag('仅在开场前奏至少 2 秒时显示 2 到 4 个圆点'),
   showRomaji: flag('显示罗马字，优先使用逐句 romaji 覆盖'),
@@ -26,8 +28,8 @@ export const settingsSchema = fields({
     frame: choice('成片画幅，source 跟随原片，custom 使用自定义宽高。与大屏预览无关', FRAME_PRESETS.map(f=>f.id)),
     frameWidth: frameSize, frameHeight: frameSize,
     position: choice('字幕位置', ['top','middle','bottom']),
-    fontSizePx: integer('基准正文字号。单改时按桌面比例联动注音字号',28,96),
-    rubySizePx: integer('基准注音字号',14,56),
+    fontSizePx: integer('基准正文字号。单改时按桌面比例联动注音字号',FONT_SIZE.min,FONT_SIZE.max),
+    rubySizePx: integer('基准注音字号',14,FONT_SIZE.rubyMax),
     safeMarginYPx: integer('基准上下安全边距',24,240),
     textColor: color('正文颜色 #RRGGBB 或 #RRGGBBAA'),
     rubyColor: color('注音颜色 #RRGGBB 或 #RRGGBBAA'),
@@ -63,7 +65,7 @@ export function patchSettings(state, {generationId, revision, patch}) {
   validatePatch(patch,settingsSchema);
   const style={...previous.style,...patch.style};
   if (patch.style?.fontSizePx!==undefined && patch.style.rubySizePx===undefined)
-    style.rubySizePx=Math.max(14,Math.round(style.fontSizePx*26/56));
+    style.rubySizePx=linkedRubySize(style.fontSizePx);
   if (style.frame!=='custom' && (patch.style?.frameWidth!==undefined || patch.style?.frameHeight!==undefined))
     throw new Error('指定宽高时请选择 custom 画幅');
   const checked=validateReview(state,{...previous,...patch,style});
@@ -93,6 +95,7 @@ export function previewAt(review, durationUs, atMs) {
     visible:shown.map(i=>{
       const {id,surface,startUs,endUs,readings}=lines[i];
       const phase=startUs==null||endUs==null?'untimed':position<startUs?'upcoming':position<endUs?'singing':'finished';
-      return {line:i+1,id,surface,readings,startUs,endUs,phase};
+      const fillSource = review.karaoke===false ? 'off' : fillPlan(lines[i],review.moraEnabled!==false).source;
+      return {line:i+1,id,surface,readings,startUs,endUs,phase,fillSource};
     })};
 }

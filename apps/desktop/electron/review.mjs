@@ -13,6 +13,7 @@
  *   不能切在组合字符中间。
  */
 
+import {validMora} from '../shared/karaoke-fill.mjs';
 import { protectedLine, validateAnchors } from '../shared/review-anchors.mjs';
 import { editReading } from '../shared/reading-edits.mjs';
 import { cleanText } from './domain.mjs';
@@ -77,16 +78,17 @@ export function openReview(state, id) {
     const migrated = existing.leadInMs === undefined || existing.holdMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
       || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined
       || existing.style?.frame === undefined || existing.style?.frameWidth === undefined || existing.style?.frameHeight === undefined;
-    return {...existing, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
+    return {...existing, moraEnabled:existing.moraEnabled!==false, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
       revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
+  return {generationId:id, revision:0, moraEnabled:true, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
     style:normalizeStyle(), showRomaji:false, showTranslation:false, showChorus:false,
     audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
       readings:(l.readings || []).map(r=>({start:r.start, end:r.end, reading:r.reading})),
       startUs:Number.isSafeInteger(l.timing?.startUs) ? l.timing.startUs : null,
       endUs:Number.isSafeInteger(l.timing?.endUs) ? l.timing.endUs : null, confirmed:false,
+      ...(l.mora ? {mora:l.mora} : {}),
       ...(copyWords(l.timing?.words) ? {words: copyWords(l.timing.words)} : {})})),
   };
 }
@@ -111,6 +113,7 @@ export function validateReview(state, input) {
   if (!['ruby','parentheses'].includes(input.mode) || !['original','instrumental'].includes(input.audio)) throw new Error('请选择有效的注音样式和音轨');
   if (input.layout !== undefined && !['single','pair'].includes(input.layout)) throw new Error('请选择单句居中或左右双句');
   if (input.countdown !== undefined && typeof input.countdown !== 'boolean') throw new Error('倒计时设置无效');
+  if (input.moraEnabled !== undefined && typeof input.moraEnabled !== 'boolean') throw new Error('精细音拍设置无效');
   const layout = input.layout === 'single' ? 'single' : 'pair';
   const countdown = input.countdown !== false;
   const lead = leadInMs(input.leadInMs);
@@ -152,6 +155,7 @@ export function validateReview(state, input) {
     const romaji = optionalText(line.romaji, 2000);
     const value={id:line.id,...(line.sourceIds?{sourceIds}:{}),surface,paragraphBreakBefore:!!line.paragraphBreakBefore,pairWithNext:i<input.lines.length-1&&line.pairWithNext!==false,readings,startUs:line.startUs,endUs:line.endUs,confirmed:line.confirmed===true,
       ...(words?{words}:{}),...(translation?{translation}:{}),...(chorus?{chorus}:{}),...(romaji?{romaji}:{})};
+    if (line.mora && validMora(value,line.mora)) value.mora=line.mora;
     for (const key of ['startLocked','endLocked','textConfirmed','readingsConfirmed','timingConfirmed']) {
       if (line[key] !== undefined) value[key] = line[key];
     }
@@ -161,7 +165,7 @@ export function validateReview(state, input) {
     return value;
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,moraEnabled:input.moraEnabled!==false,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
     style, showRomaji:input.showRomaji===true, showTranslation:input.showTranslation===true, showChorus:input.showChorus===true, lines};
 }
 
@@ -275,7 +279,11 @@ export function rebaseReview(snapshot, generation) {
     lines:refreshUntouched(review,lines,generation).map(line => {
       const sourceIds = (line.sourceIds || [line.id]).map(id => mapping.get(id));
       if (sourceIds.some(id => !id)) throw new Error('无法追溯校对行来源');
-      return {...line, id:mapping.get(line.id) || line.id, sourceIds};
+      const id=mapping.get(line.id) || line.id;
+      const candidate=generation.lines.find(item=>item.id===id)?.mora;
+      const mora=candidate && validMora(line,candidate) ? candidate :
+        line.mora && validMora(line) ? line.mora : undefined;
+      return {...line,id,sourceIds,mora};
     })};
 }
 

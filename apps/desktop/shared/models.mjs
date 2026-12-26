@@ -11,6 +11,7 @@ export const ASR_MODELS = [
 /** 默认对齐 / 听写模型：列表第一项。 */
 export const DEFAULT_ASR_MODEL = ASR_MODELS[0].id;
 /** 人声分离使用的 ONNX 模型文件名。 */
+export const SOFA_MODEL = 'akm_ja_v001';
 export const SEPARATOR_MODEL = 'UVR-MDX-NET-Inst_HQ_3.onnx';
 
 /** 按规范 id 或别名查找 ASR 模型；找不到返回 `null`。 */

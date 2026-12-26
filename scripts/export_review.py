@@ -29,7 +29,7 @@ from uuid import uuid4
 from kana_engine.errors import EngineError
 from kana_engine.project import digest, validate
 from kana_engine.media import inspect_video, export_video, probe
-from kana_engine.layout import build_layout
+from kana_engine.layout import build_layout, groups
 from kana_engine.romaji import line_romaji
 from kana_engine.runtime import resource_root
 from kana_engine.timing import display_ranges
@@ -97,8 +97,41 @@ def review_overlays(review):
     return overlays
 
 
+def review_fill_moras(review):
+    """Accept derived curves only for their original text, readings and time range."""
+    result = {}
+    if review.get("moraEnabled") is False:
+        return result
+    for line in review["lines"]:
+        data = line.get("mora")
+        if not isinstance(data, dict):
+            continue
+        try:
+            expected = [line["surface"], [[r["start"], r["end"], r["reading"]] for r in line["readings"]],
+                        line["startUs"], line["endUs"]]
+            if json.loads(data["key"]) != expected:
+                continue
+            curves = data["curves"]
+            if not isinstance(curves, list) or len(curves) != len(groups(line, "ruby")):
+                continue
+            prev = (line["startUs"]+5000)//10000
+            limit = (line["endUs"]+5000)//10000
+            for curve in curves:
+                if not isinstance(curve, list):
+                    raise ValueError
+                for start, end, weight in curve:
+                    if (not all(type(v) is int for v in (start, end, weight)) or
+                            not prev <= start < end <= limit or weight not in (1, 2)):
+                        raise ValueError
+                    prev = end
+            result[line["id"]] = curves
+        except (KeyError, TypeError, ValueError):
+            continue
+    return result
+
+
 def review_fill_words(review):
-    """收集仍与正文对应的逐词时间。缺词或正文已改则该行不传，导出退回均分。"""
+    """收集仍与正文对应的逐词时间。交由排版引擎匹配，无法匹配时按读音估算。"""
     words = {}
     for line in review['lines']:
         items = line.get('words')
@@ -193,6 +226,7 @@ def main():
     overlays = review_overlays(review)
     # Frozen snapshots from before the hold setting retain their original ends.
     layout_options = dict(vocal_starts=starts, fill_words=fill_words, overlays=overlays,
+                          fill_moras=review_fill_moras(review) if karaoke else None,
                           karaoke=karaoke, hold_ms=review.get('holdMs', 0))
     project_path=args.snapshot.parent/'project.json'
     if project_path.is_symlink() or project_path.exists():

@@ -2,7 +2,7 @@
 import json
 
 from kana_engine.alignment import map_aligned_lines
-from kana_engine.layout import fill_windows_from_words
+from kana_engine.layout import estimated_windows, fill_windows_from_words
 from kana_engine.lyrics import parse_jlyric_detail, parse_jlyric_search, validate_jlyric_url
 from kana_engine.romaji import kana_to_romaji, line_romaji
 from kana_engine.errors import EngineError
@@ -48,3 +48,27 @@ def test_jlyric_search_and_detail_keep_repeated_lines():
 def test_romaji_from_readings():
     assert kana_to_romaji("がっこう") == "gakkou"
     assert line_romaji({"surface": "学校", "readings": [{"start": 0, "end": 2, "reading": "がっこう"}]}) == "gakkou"
+
+
+def test_word_offsets_survive_asr_boundaries_and_silence():
+    words = [{"text": "今", "startUs": 1000000, "endUs": 1200000},
+             {"text": "日は", "startUs": 1200000, "endUs": 2000000},
+             {"text": "雨", "startUs": 3000000, "endUs": 4000000}]
+    groups = ["今日", "は", "、", " ", "雨"]
+    assert fill_windows_from_words(100, 400, groups, words) == [
+        (100, 160), (160, 200), (200, 200), (200, 200), (300, 400)]
+    assert fill_windows_from_words(190, 400, groups, words) is None
+    words[-1]["startUs"] = 1500000
+    assert fill_windows_from_words(100, 400, groups, words) is None
+
+
+def test_collapsed_words_share_only_local_time_and_estimates_ignore_spaces():
+    words = [{"text": "青", "startUs": 0, "endUs": 0},
+             {"text": "い", "startUs": 0, "endUs": 1000000},
+             {"text": "空", "startUs": 3000000, "endUs": 4000000}]
+    assert fill_windows_from_words(0, 400, ["青", "い", " ", "空"], words) == [
+        (0, 50), (50, 100), (100, 100), (300, 400)]
+    words.append({"text": "へ", "startUs": 4000000, "endUs": 4000000})
+    assert fill_windows_from_words(0, 400, ["青", "い", "空", "へ"], words)[-2:] == [(300, 350), (350, 400)]
+    assert list(estimated_windows(0, 400, [("青", "あお"), ("い", None), (" ", None), ("空", None)])) == [
+        (0, 200), (200, 300), (300, 300), (300, 400)]

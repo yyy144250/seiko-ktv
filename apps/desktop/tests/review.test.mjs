@@ -53,7 +53,7 @@ test('pair layout and countdown save without changing lyric times',()=>{
 test('karaoke fill is on by default and can be turned off without changing lyric times',()=>{
   const state=fixture();state.review=openReview(state,'generation');
   assert.equal(state.review.karaoke,true);
-  assert.equal(state.review.style.fontSizePx,56);
+  assert.equal(state.review.style.fontSizePx,80);
   assert.equal(state.review.showRomaji,false);
   const saved=validateReview(state,{...state.review,karaoke:false});
   assert.equal(saved.karaoke,false);
@@ -129,4 +129,30 @@ test('subtitle hold migrates once and can be disabled without affecting reviewed
   state.review=validateReview(state,{...state.review,holdMs:0});
   assert.equal(openReview(state,'generation').holdMs,0);
   assert.deepEqual(state.review.lines,before);
+});
+
+test('mora curves survive save, source toggles, and locks, and expire on edits',async()=>{
+  const {fillPlan,fillProgress,moraKey}=await import('../shared/karaoke-fill.mjs');
+  const {editLine}=await import('../shared/review-anchors.mjs');
+  const state=fixture(), line=openReview(state,'generation').lines[0];
+  const mora={key:moraKey(line),stable:3,count:5,curves:[
+    [[0,20,2],[50,100,1]],[[100,130,1]],[[130,160,1]],[[160,200,1]]]};
+  state.generation.lines[0].mora=mora;
+  state.review=openReview(state,'generation');
+  const current=state.review.lines[0];
+  assert.equal(fillPlan(current).source,'mora');
+  assert.equal(fillPlan(current,false).source,'estimated');
+  const window=fillPlan(current).windows[0];
+  assert.equal(fillProgress(window,200000),2/3);
+  assert.equal(fillProgress(window,490000),2/3);
+  assert.equal(fillProgress(window,1000000),1);
+  assert.equal(editLine(current,{readings:[]}).mora,undefined);
+  assert.equal(editLine(current,{endUs:1999000}).mora,undefined);
+  const saved=validateReview(state,{...state.review,moraEnabled:false,lines:[{...current,confirmed:true,startLocked:true}]});
+  assert.equal(saved.moraEnabled,false);
+  assert.deepEqual(saved.lines[0].mora,mora);
+  assert.ok(saved.lines[0].confirmed&&saved.lines[0].startLocked);
+  for(const bad of [{readings:[]},{endUs:1990000},{mora:{...mora,curves:[[[0,201,1]],[],[],[]]}}]){
+    assert.equal(validateReview(state,{...state.review,lines:[{...current,...bad}]}).lines[0].mora,undefined);
+  }
 });

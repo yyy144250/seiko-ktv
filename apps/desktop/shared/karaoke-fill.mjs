@@ -1,70 +1,140 @@
-/**
- * 把对齐器的逐词时间映射到注音/字素组，供预览 karaoke 填色。
- * 词文本对不上时返回 null，调用方退回整句均分。
- */
+/** Keep the same centisecond boundaries as kana_engine.layout and ASS. */
+const segmenter = new Intl.Segmenter('ja', {granularity: 'grapheme'});
+const canonical = text => text.normalize('NFC').replace(/[\s\p{P}]/gu,'');
+const cs = us => Math.floor((us + 5000) / 10000);
 
-function canonical(text) {
-  return Array.from(String(text || '').normalize('NFC')).filter(ch => !/\s/.test(ch)).join('');
-}
-
-/** 与 layout.groups 相同：有读音的区间一组，其余按 grapheme。 */
-export function lyricGroups(line) {
-  const chars = Array.from(line.surface || '');
+/** Group by the original lyric. Parenthesized readings never add sung text. */
+export function singingGroups(line) {
+  const chars = Array.from(line.surface);
   const groups = [];
-  const segmenter = new Intl.Segmenter('ja', {granularity: 'grapheme'});
   function plain(text) {
-    for (const {segment} of segmenter.segment(text)) groups.push(segment);
+    for (const {segment} of segmenter.segment(text)) {
+      if (segment !== '\n') groups.push({text:segment});
+    }
   }
   let cursor = 0;
-  for (const reading of line.readings || []) {
-    plain(chars.slice(cursor, reading.start).join(''));
-    groups.push(chars.slice(reading.start, reading.end).join(''));
-    cursor = reading.end;
+  for (const r of line.readings || []) {
+    plain(chars.slice(cursor, r.start).join(''));
+    groups.push({text:chars.slice(r.start,r.end).join(''), reading:r.reading});
+    cursor = r.end;
   }
   plain(chars.slice(cursor).join(''));
   return groups;
 }
 
-/**
- * 输出每组 {startUs, endUs}。words 为空或对不上时返回 null。
- * 组时间会夹在本句 startUs/endUs 内。
- */
-export function groupWindows(line) {
-  const groups = lyricGroups(line);
-  const words = Array.isArray(line.words) ? line.words : [];
-  if (!groups.length || !words.length || line.startUs == null || line.endUs == null) return null;
-  const windows = [];
-  let wordIndex = 0, consumed = '';
-  for (const group of groups) {
-    const need = canonical(group);
-    if (!need) { windows.push(null); continue; }
-    let text = '', startUs = null, endUs = null;
-    while (wordIndex < words.length && canonical(text).length < need.length) {
-      const word = words[wordIndex++];
-      if (!Number.isSafeInteger(word.startUs) || !Number.isSafeInteger(word.endUs)) return null;
-      if (startUs == null) startUs = word.startUs;
-      endUs = word.endUs;
-      text += word.text || '';
-    }
-    consumed += canonical(text);
-    if (canonical(text) !== need || startUs == null || endUs == null) return null;
-    windows.push({
-      startUs: Math.max(line.startUs, startUs),
-      endUs: Math.min(line.endUs, Math.max(startUs + 1, endUs)),
-    });
-  }
-  if (consumed !== canonical(line.surface) || wordIndex < words.length && canonical(words.slice(wordIndex).map(w => w.text).join(''))) return null;
-  return windows;
+export function lyricGroups(line) {
+  return singingGroups(line).map(group=>group.text);
 }
 
-/** 当前播放位置落在该组窗口内的进度 0–1。没有词时间时按组均分。 */
-export function groupProgress(line, groupIndex, groupCount, positionUs) {
-  const windows = groupWindows(line);
-  if (windows?.[groupIndex]) {
-    const {startUs, endUs} = windows[groupIndex];
-    return Math.max(0, Math.min(1, (positionUs - startUs) / Math.max(1, endUs - startUs)));
+// An ASR word may cross several rendered units, or end inside a ruby span.
+// Locate boundaries by Unicode code point, keeping gaps between words intact.
+function fromWords(words, texts, start, end) {
+  if (!Array.isArray(words) || !words.length) return null;
+  const spans = [];
+  let pending = '', previous = -1;
+  for (const word of words) {
+    if (typeof word?.text !== 'string') return null;
+    const text = canonical(word.text);
+    if (!text) continue;
+    const {startUs, endUs} = word;
+    if (!Number.isSafeInteger(startUs) || !Number.isSafeInteger(endUs) ||
+        startUs < previous || endUs < startUs || startUs < 0) return null;
+    if (pending && cs(previous) !== cs(startUs)) return null;
+    previous = endUs;
+    const a = cs(startUs), b = cs(endUs);
+    if (a < start || b > end) return null;
+    if (a === b) {
+      // A collapsed token shares only a touching neighbour's interval.
+      if (spans.at(-1)?.end === a && !pending) spans.at(-1).text += text;
+      else pending += text;
+      continue;
+    }
+    spans.push({text:pending+text,start:a,end:b});
+    pending = '';
   }
-  const start = line.startUs ?? 0, duration = Math.max(1, (line.endUs ?? 0) - start);
-  const progress = Math.max(0, Math.min(1, (positionUs - start) / duration));
-  return Math.max(0, Math.min(1, progress * groupCount - groupIndex));
+  if (pending || !spans.length || spans.map(s=>s.text).join('') !== texts.join('')) return null;
+  const offsets = [];
+  for (const span of spans) {
+    const n = Array.from(span.text).length;
+    const boundary = i => span.start + Math.floor((span.end-span.start)*i/n);
+    for (let i=0; i<n; i++) offsets.push([boundary(i),boundary(i+1)]);
+  }
+  let cursor = 0, last = start;
+  return texts.map(text=>{
+    if (!text) return [Math.min(last,end-1),last];
+    const onset = offsets[cursor][0];
+    cursor += Array.from(text).length;
+    last = offsets[cursor-1][1];
+    return [onset,last];
+  });
+}
+
+/** With no reliable words, estimate by reading length. Spaces don't consume time. */
+function estimate(groups, start, end) {
+  const weights = groups.map(g=>Array.from(canonical(g.reading || g.text)
+    .replace(/[ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ]/gu,'')).length);
+  const total = weights.reduce((a,b)=>a+b,0) || 1;
+  let count = 0, last = start;
+  return weights.map(weight=>{
+    const onset = last;
+    count += weight;
+    last = start + Math.floor((end-start)*count/total);
+    return [Math.min(onset,end-1),Math.max(start+1,last)];
+  });
+}
+
+export function fillPlan(line, enabled=true) {
+  const groups = singingGroups(line);
+  const start = cs(line.startUs ?? 0), end = Math.max(start+1,cs(line.endUs ?? 0));
+  const mapped = line.startUs != null && line.endUs > line.startUs
+    ? fromWords(line.words,groups.map(g=>canonical(g.text)),start,end) : null;
+  const windows = (mapped || estimate(groups,start,end)).map(([a,b])=>({startUs:a*10000,endUs:b*10000}));
+  if (enabled && line.mora && validMora(line,line.mora,groups)) {
+    line.mora.curves.forEach((curve,i)=>{if(curve.length)windows[i].curve=curve;});
+    return {groups,windows,source:'mora'};
+  }
+  return {groups,windows,source:mapped?'words':'estimated'};
+}
+
+export function groupWindows(line) {
+  const plan = fillPlan(line,false);
+  return plan.source === 'words' ? plan.windows : null;
+}
+
+export function fillProgress(window, positionUs) {
+  if (window.curve) return curveProgress(window.curve,positionUs/10000);
+  const {startUs,endUs} = window;
+  return Math.max(0,Math.min(1,(positionUs-startUs)/Math.max(10000,endUs-startUs)));
+}
+
+// A saved proposal is valid only for the exact text, readings and acoustic times.
+export function moraKey(line) {
+  return JSON.stringify([line.surface,(line.readings||[]).map(r=>[r.start,r.end,r.reading]),line.startUs,line.endUs]);
+}
+
+export function validMora(line, mora=line.mora, groups=singingGroups(line)) {
+  if (!mora || mora.key!==moraKey(line) || !Array.isArray(mora.curves) ||
+      mora.curves.length!==groups.length || !Number.isInteger(mora.count) || mora.count>256 ||
+      !Number.isInteger(mora.stable) || mora.stable<1 || mora.stable>mora.count) return false;
+  let previous=cs(line.startUs), count=0;
+  for (const [index,curve] of mora.curves.entries()) {
+    if (!Array.isArray(curve) || !curve.length && canonical(groups[index].text)) return false;
+    for (const step of curve) {
+      if (!Array.isArray(step) || step.length!==3 || !step.every(Number.isSafeInteger)) return false;
+      const [a,b,w]=step;
+      if (a<previous || b<=a || b>cs(line.endUs) || w<1 || w>2) return false;
+      previous=b;
+      count++;
+    }
+  }
+  return count>=mora.count && count<=mora.count*2;
+}
+
+export function curveProgress(curve, nowCs) {
+  let done=0, total=0;
+  for (const [a,b,w] of curve) {
+    done+=w*Math.max(0,Math.min(1,(nowCs-a)/(b-a)));
+    total+=w;
+  }
+  return total ? done/total : 0;
 }

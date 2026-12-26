@@ -1,11 +1,13 @@
-export function lyricGroups(line: {surface: string; readings?: {start: number; end: number; reading: string}[]}): string[];
-export function groupWindows(line: {
-  surface: string; startUs: number | null; endUs: number | null;
-  readings?: {start: number; end: number; reading: string}[];
-  words?: {text: string; startUs: number; endUs: number}[];
-}): {startUs: number; endUs: number}[] | null;
-export function groupProgress(line: {
-  surface: string; startUs: number | null; endUs: number | null;
-  readings?: {start: number; end: number; reading: string}[];
-  words?: {text: string; startUs: number; endUs: number}[];
-}, groupIndex: number, groupCount: number, positionUs: number): number;
+type Lyric = {surface:string; readings?:{start:number;end:number;reading:string}[]};
+type TimedLyric = Lyric & {mora?:MoraTiming;startUs:number|null;endUs:number|null;words?:{text:string;startUs:number;endUs:number}[]};
+type FillWindow = {curve?:MoraCurve;startUs:number;endUs:number};
+export function singingGroups(line:Lyric): {text:string;reading?:string}[];
+export function lyricGroups(line:Lyric):string[];
+export function fillPlan(line:TimedLyric, enabled?:boolean): {groups:ReturnType<typeof singingGroups>; windows:FillWindow[];source:'mora'|'words'|'estimated'};
+export function groupWindows(line:TimedLyric): FillWindow[] | null;
+export function fillProgress(window:FillWindow,positionUs:number):number;
+export type MoraCurve = [number,number,number][];
+export type MoraTiming = {key:string;stable:number;count:number;curves:MoraCurve[]};
+export function validMora(line:TimedLyric, mora?:MoraTiming):boolean;
+export function curveProgress(curve:MoraCurve,nowCs:number):number;
+export function moraKey(line:TimedLyric):string;

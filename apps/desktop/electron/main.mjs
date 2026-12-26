@@ -28,7 +28,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runPython as executePython } from './python-runner.mjs';
-import { generateArtifacts, generationOptions, publicGeneration, hashFile, transcriptionCacheArgs } from './generation.mjs';
+import { moraProposal, generateArtifacts, generationOptions, publicGeneration, hashFile, transcriptionCacheArgs } from './generation.mjs';
 import {checkAudioReadings} from './reading-check.mjs';
 import {installPreviewPermissions} from './preview-permissions.mjs';
 import {generateBatch} from './batch-generation.mjs';
@@ -44,7 +44,7 @@ import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong,collectionPath,collectionOf} from './library.mjs';
 import {attachVideos,songTitle} from './projects.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
-import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
+import {SOFA_MODEL, SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
 import {recoverInterrupted, previousGenerationId, restoreGeneration} from './recovery.mjs';
 import {chooseExportPath} from './export-dialog.mjs';
@@ -460,8 +460,8 @@ handle('cache:clear',()=>task(async()=>{
 // 列表与安装都走本地 Python。安装允许联网（allowNetwork），并只接受已知 ASR 或分离模型 id。
 handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value)), {label:'读取模型列表'}));
 handle('models:install', input=>task(async signal=>{
-  if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL)throw new Error('未知模型');
-  const modelId=input.id===SEPARATOR_MODEL?input.id:canonicalAsrModel(input.id);
+  if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL && input.id!==SOFA_MODEL)throw new Error('未知模型');
+  const modelId=[SEPARATOR_MODEL,SOFA_MODEL].includes(input.id)?input.id:canonicalAsrModel(input.id);
   progress('正在下载并检查本地模型，首次下载可能需要几分钟…');
   const value=await executePython(root,'manage_models.py',['install','--model',modelId],signal,{allowNetwork:true});
   return JSON.parse(value.trim().split('\n').at(-1));
@@ -649,7 +649,7 @@ handle('generation:start', input => task(async signal => {
       });
       if (!window.isDestroyed()) window.webContents.send('generation:progress', publicGeneration(result));
       const current = result.phases.find(p => p.status === 'running');
-      const hints={media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…',pronunciation:'正在按音频核对平假名…'};
+      const hints={mora:'正在对齐日语音拍…',media:'正在核对素材是否变化…',readings:'正在生成平假名读音…',separation:'正在分离人声和伴奏，这一步通常最久…',alignment:'正在对齐演唱时间…',pronunciation:'正在按音频核对平假名…'};
       progress(current ? (current.message||hints[current.id]||current.label+'…') : '');
     },
   }).catch(error=>{
@@ -789,6 +789,25 @@ async function reviewAudioTask(input, signal, readingsOnly) {
   applyTimingProposal(review, proposal, duration);
   return proposal;
 }
+handle('review:mora', input=>task(async signal=>{
+  const generation=requireCurrentGeneration(state,input.generationId);
+  const {review,video}=state;
+  if (!review || review.generationId!==generation.id || review.revision!==input.revision)
+    throw new Error('请先保存当前校对');
+  const {models}=JSON.parse(await runPython('manage_models.py',['list'],signal));
+  if (!models.some(model=>model.id===SOFA_MODEL && model.installed))
+    throw new Error('请先在「模型设置」安装 SOFA 日语歌声模型');
+  if(await hashFile(video.path,signal)!==video.metadata.sha256) throw new Error('视频已变化，请重新检测素材');
+  const directory=path.join(storage,'refinements',randomUUID());
+  await mkdir(directory,{recursive:true});
+  const result=await moraProposal({root,storage,video,generation,directory,lines:review.lines,
+    signal,runPython,onProgress:update=>progress(update.message)});
+  if (await hashFile(video.path,signal)!==video.metadata.sha256 || state.video!==video ||
+      state.generation!==generation || state.review!==review || review.revision!==input.revision)
+    throw new Error('校对稿或视频已变化，请重新计算音拍');
+  signal.throwIfAborted();
+  return result;
+},{label:'精细音拍对齐'}));
 handle('review:refine', input=>task(signal=>reviewAudioTask(input,signal,false), {label:'重新校准演唱时间'}));
 handle('review:check-readings', input=>task(signal=>reviewAudioTask(input,signal,true), {label:'按音频核对平假名'}));
 handle('review:layout', input => task(async signal => {

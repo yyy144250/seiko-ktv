@@ -289,7 +289,7 @@ export class Studio {
     if (options.align!==undefined && typeof options.align!=='boolean') throw new Error('align 必须为布尔值');
     const chosen = generationOptions({
       align: options.align !== false,
-      smartAlignment: options.smartAlignment,
+      smartAlignment: options.smartAlignment, moraAlignment:options.moraAlignment,
       audio: options.audio || (state.importedInstrumental ? 'imported' : 'separate'),
       model: canonicalAsrModel(options.model) || DEFAULT_ASR_MODEL,
     });

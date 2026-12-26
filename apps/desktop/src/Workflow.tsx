@@ -12,7 +12,7 @@ import {ReadingEvidence} from './ReadingEvidence';
 import type { Workspace, Generation, GenerationOptions, GeneratedLine, GenerationPreflight, KanaAPI } from './types';
 import {unwrap} from './types';
 import { useEffect, useState } from 'react';
-import {ASR_MODELS, SEPARATOR_MODEL} from '../shared/models.mjs';
+import {ASR_MODELS, SEPARATOR_MODEL, SOFA_MODEL} from '../shared/models.mjs';
 import {issueLabel} from '../shared/lyric-compare.mjs';
 
 /** 制作步骤 id。设置页不在此联合类型中，由导航单独处理。 */
@@ -201,6 +201,13 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           </>}
           <label className="label" htmlFor="generation-audio">成片音轨</label>
           <select id="generation-audio" value={options.audio} onChange={e=>onOptions({...options,audio:e.target.value as GenerationOptions['audio']})}><option value="separate">生成伴奏 · 去除人声</option><option value="original">保留原声 · 跳过分离</option><option value="imported">使用已导入伴奏</option></select>
+          <label className="checkbox"><input type="checkbox" id="mora-alignment"
+            checked={!!options.moraAlignment && !!(options.align||check?.useImportedTiming)}
+            disabled={!options.align&&!check?.useImportedTiming}
+            onChange={e=>onOptions({...options,moraAlignment:e.target.checked})}/>精细音拍对齐</label>
+          <p className="help">{options.align||check?.useImportedTiming
+            ? '按日语发音控制变色速度。SOFA 优先分析分离人声，无人声轨时使用原声。不稳定的音拍沿用原节奏。'
+            : '手动校时后，可在逐句校对中单独计算音拍。'}</p>
           <div className="review-controls"><button type="button" disabled={!desktop||busy} onClick={onImportInstrumental}>导入自备伴奏</button>{importedInstrumental&&<span className="help">已导入：{importedInstrumental.name}</span>}</div>
           {options.audio==='imported'&&!importedInstrumental&&<p className="warning">请先导入与这支 MV 等长的伴奏。时长不一致时会拒绝，不会自动拉伸。</p>}
           {canCheck && <div className="source-box" role="status">
@@ -211,6 +218,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
               </p>) : <p className="help">当前选项无需安装分离或对齐模型。</p>}
             {(checkError || check?.missing.length) ? <div className="review-controls">
               <button type="button" onClick={onModels}>前往模型设置</button>
+              {check?.missing.some(m=>m.id===SOFA_MODEL) && <button type="button" onClick={()=>onOptions({...options,moraAlignment:false})}>改用词级变色</button>}
               {check?.missing.some(m=>m.id===SEPARATOR_MODEL) && <button type="button" onClick={()=>onOptions({...options,audio:'original'})}>改用原声</button>}
               {check?.missing.some(m=>m.id===options.model) && <button type="button" onClick={()=>onOptions({...options,align:false})}>改为手动校时</button>}
               <button type="button" onClick={()=>setRetry(n=>n+1)}>重新检查</button>

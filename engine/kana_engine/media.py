@@ -206,7 +206,7 @@ def _publish_export(outputs):
         raise
 
 
-def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, fill_words=None, overlays=None, karaoke=True, hold_ms=0):
+def export_video(project_path, destination, *, encoder="libx264", vocal_starts=None, fill_words=None, fill_moras=None, overlays=None, karaoke=True, hold_ms=0):
     """把已校验工程烧录成 MP4，并原子发布同名 `.ass` 与 `.layout.json`。
 
     输入：
@@ -231,7 +231,7 @@ def export_video(project_path, destination, *, encoder="libx264", vocal_starts=N
         if target.is_symlink() or target.exists():
             raise EngineError("OUTPUT_EXISTS", f"Choose an unused filename: {target.name}")
     project = json.loads(project_path.read_text(encoding="utf-8"))
-    layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts, fill_words=fill_words,
+    layout, ass, font = build_layout(project_path, vocal_starts=vocal_starts, fill_words=fill_words, fill_moras=fill_moras,
                                      overlays=overlays, karaoke=karaoke, hold_ms=hold_ms)
     assets = {a["id"]: a for a in project["assets"]}
     media = project["media"]

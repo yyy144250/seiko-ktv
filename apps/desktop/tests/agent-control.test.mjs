@@ -106,7 +106,7 @@ test('settings update only the requested fields and reject stale, locked or inva
   const {studio,project,review}=await reviewFixture(base);
   const args={project,generationId:review.generationId,revision:review.revision};
   for(const patch of [{},{style:{}},{layout:'wrong'},{holdMs:1600},{countdown:'false'},{lines:[]},
-    {style:{frame:'custom',frameHeight:901}},{style:{frameHeight:900}},{style:{fontSizePx:99}},
+    {style:{frame:'custom',frameHeight:901}},{style:{frameHeight:900}},{style:{fontSizePx:47}},{style:{fontSizePx:145}},
     {style:{rubyColor:'red'}},{audio:'instrumental'},{wide:true}])
     await assert.rejects(runStudioCommand(studio,'review.settings',{...args,patch}));
   const patch={holdMs:800,countdown:false,style:{frame:'custom',frameWidth:1280,frameHeight:960,fontSizePx:70}};
@@ -119,6 +119,7 @@ test('settings update only the requested fields and reject stale, locked or inva
   assert.deepEqual((await studio.reviewShow(project)).review.lines,review.lines);
   await assert.rejects(studio.reviewSettings(project,{...args,patch}),/版本/);
   await assert.rejects(studio.reviewPreview(project,12001),/范围/);
+  assert.equal((await studio.reviewPreview(project,4500)).visible[0].fillSource,'words');
   const env={KANA_DESKTOP_DATA:base};
   const result=await runNode([cli,'review','settings','--project',project,'--generation-id',args.generationId,
     '--revision',String(changed.revision),'--patch',JSON.stringify({holdMs:0})],env);

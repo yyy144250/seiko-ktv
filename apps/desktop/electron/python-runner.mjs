@@ -83,7 +83,7 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
     });
     let stdout = '', stderr = '', stderrPending = '', stopping = false, killTimer;
     let idleChecks = 0;
-    const checkingAudio = script === 'generate_readings.py' && args.includes('--check-audio');
+    const checkingAudio = script === 'align_mora.py' || (script === 'generate_readings.py' && args.includes('--check-audio'));
     // stderr 按行缓冲：最后一行可能被 chunk 截断，留在 stderrPending 等下一块。
     // 能 JSON.parse 且带 progress.message 的行当作进度；其余行只留作失败诊断。
     const takeProgress = chunk => {
@@ -148,8 +148,8 @@ export function runPython(root, script, args, signal, {allowNetwork=false, onPro
       if (stopping || signal.aborted) reject(new Error('任务已取消或超时'));
       else if (code !== 0) {
         let diagnostic;
-        // 导出脚本会在 stderr 最后一行给出可展示的 userError；其它脚本不走这条路径。
-        if(script==='export_review.py' || script==='import_instrumental.py') {
+        // 以下脚本会在 stderr 最后一行给出可展示的 userError。
+        if(script==='align_mora.py' || script==='export_review.py' || script==='import_instrumental.py') {
           try { diagnostic=JSON.parse(stderr.trim().split('\n').at(-1)).userError; } catch {}
         }
         reject(new Error(typeof diagnostic==='string' ? diagnostic : workerFailure(script, stderr, bundled)));

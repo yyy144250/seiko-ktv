@@ -405,3 +405,61 @@ test('whole-track alignment checks suspicious gaps locally and keeps the global 
     assert.equal(generation.status,'needs-review');
   }
 });
+
+test('mora preflight works independently of Whisper for imported timestamps', async () => {
+  const input=await fixture();
+  const check=createGenerationPreflight({...input,run:async()=>JSON.stringify({models:[]})});
+  const options={...input.options,moraAlignment:true};
+  assert.throws(()=>generationOptions({...options,moraAlignment:'yes'}),/moraAlignment/);
+  assert.deepEqual((await check({...input,options})).required,[]);
+  const timed=await check({...input,options,importedCues:[{}]});
+  assert.deepEqual(timed.missing.map(m=>m.id),['akm_ja_v001']);
+});
+
+test('fine timing runs after readings, retains partial and cancelled results',async()=>{
+  for(const mode of ['partial','failed','cancelled']){
+    const input=await fixture();
+    const ctrl=new AbortController();
+    const importedCues=[0,1].map(i=>({surface:'今日は晴れ',startUs:i*1000000,endUs:(i+1)*1000000}));
+    const steps=[];
+    const result=await generateArtifacts({...input,importedCues,signal:ctrl.signal,
+      options:{...input.options,moraAlignment:true},runPython:async(script,args)=>{
+        steps.push(script);
+        if(script==='generate_readings.py')return readings(script,args);
+        if(script==='prepare_audio.py')return;
+        if(mode==='failed')throw new Error('missing model');
+        if(mode==='cancelled'){ctrl.abort();ctrl.signal.throwIfAborted();}
+        const {lines}=JSON.parse(await readFile(args[0],'utf8'));
+        await writeFile(args[1],JSON.stringify([{id:lines[0].id,stable:4,count:5,
+          curves:Array.from({length:5},(_,i)=>[[i*20,i*20+20,1]])}]));
+      }});
+    assert.deepEqual(steps,['generate_readings.py','prepare_audio.py','align_mora.py']);
+    assert.equal(result.phases.at(-1).id,'mora');
+    assert.equal(result.phases.at(-1).status,mode==='cancelled'?'cancelled':'needs-review');
+    assert.equal(result.status,mode==='cancelled'?'cancelled':'needs-review');
+    assert.equal(!!result.lines[0].mora,mode==='partial');
+    assert.equal(result.lines[1].mora,undefined);
+    assert.equal(result.lines[1].timing.startUs,1000000);
+  }
+});
+
+test('automatic alignment reuses normalized audio and isolates malformed mora rows', async()=>{
+  const {input,calls}=await diagnosticFixture(()=>assert.fail('unexpected diagnostic ASR'));
+  input.diagnoseAlignment=false;
+  input.options.moraAlignment=true;
+  const steps=input.runPython;
+  let audio;
+  const result=await generateArtifacts({...input,runPython:async(script,args,signal)=>{
+    if(script!=='align_mora.py') return steps(script,args,signal);
+    const request=JSON.parse(await readFile(args[0],'utf8'));
+    audio=request.audio;
+    await writeFile(args[1],JSON.stringify(request.lines.map(({id},index)=>({
+      id,stable:4,count:5,curves:index ? [] : Array.from({length:5},(_,i)=>[[20*i,20*i+20,1]])
+    }))));
+  }});
+  assert.equal(calls.filter(c=>c.script==='prepare_audio.py').length,1);
+  assert.equal(audio,path.join(result.directory,'prepared','normalized.wav'));
+  assert.equal(result.lines[0].mora.stable,4);
+  assert.equal(result.lines[1].mora,undefined);
+  assert.equal(result.phases.at(-1).status,'needs-review');
+});

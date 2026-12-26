@@ -1,0 +1,123 @@
+import pytest
+
+from kana_engine.mora import absolute_intervals, baseline, guarded_timing, mora_sequence
+
+
+def test_contract_small_kana_and_preserve_source_groups():
+    seq = mora_sequence({"surface": "きょう、サッカー ん", "readings": []})
+    assert [m.kana for m in seq] == ["きょ", "う", "さ", "っ", "か", "ー", "ん"]
+    assert (seq[0].group, seq[0].last_group) == (0, 1)
+    assert [m.phones for m in seq] == [
+        ("ky", "o"), ("u",), ("s", "a"), ("cl",), ("k", "a"), ("a",), ("N",)]
+    with pytest.raises(ValueError):
+        mora_sequence({"surface": "ー", "readings": []})
+    with pytest.raises(ValueError):
+        mora_sequence({"surface": "朝", "readings": []})
+
+
+def test_ruby_uses_review_reading_and_baseline_word_pauses():
+    line = {"surface": "空は", "startUs": 1000000, "endUs": 2300000,
+            "readings": [{"start": 0, "end": 1, "reading": "そら"}],
+            "words": [{"text": "空", "startUs": 1000000, "endUs": 1800000},
+                      {"text": "は", "startUs": 2000000, "endUs": 2300000}]}
+    seq = mora_sequence(line, {1: "わ"})
+    assert [m.kana for m in seq] == ["そ", "ら", "わ"]
+    assert baseline(line, seq) == ("words", [(1000000, 1400000), (1400000, 1800000), (2000000, 2300000)])
+    assert baseline({**line, "words": []}, seq)[0] == "estimated"
+
+
+def test_timing_uses_audio_offset_and_rejects_missing_and_overlapping_phones():
+    seq = mora_sequence({"surface": "かい", "readings": []})
+    labels = ["k", "a", "i"]
+    spans = [(0, .1), (.1, .3), (.4, .8)]
+    result = absolute_intervals(seq, labels, spans, 22050, 44100, 44100)
+    assert [(x["startUs"], x["endUs"]) for x in result] == [(500000, 800000), (900000, 1300000)]
+    for bad in (spans[:-1], [*spans[:2], (.2, .6)], [*spans[:2], (.3, 1.1)], [*spans[:2], (.3, float("nan"))]):
+        with pytest.raises(ValueError):
+            absolute_intervals(seq, labels, bad, 22050, 44100, 44100)
+    with pytest.raises(ValueError):
+        absolute_intervals(seq, labels[::-1], spans, 0, 44100, 44100)
+
+
+def test_guard_keeps_line_edges_and_interpolates_around_outlier_without_mutating_input():
+    rows = []
+    for i in range(4):
+        row = {}
+        for prefix, shift in [("old", 0), ("repeat", 110000), ("tight", 90000), ("", 100000)]:
+            for edge, t in [("StartUs", i*500000), ("EndUs", (i+1)*500000)]:
+                row[prefix+edge if prefix else edge[0].lower()+edge[1:]] = t + shift
+        rows.append(row)
+    rows[2]["tightStartUs"] = 800000
+    result = guarded_timing(rows, 0, 2000000)
+    assert [x["safeStartUs"] for x in result] == [0, 600000, 1100000, 1600000]
+    assert result[2]["fallback"] == "裁剪敏感"
+    assert result[-1]["safeEndUs"] == 2000000
+    assert all(x["safeEndUs"] <= y["safeStartUs"] for x, y in zip(result, result[1:]))
+    assert all("safeStartUs" not in x for x in rows)
+
+
+def test_multi_mora_glyph_holds_fill_during_a_rest():
+    from kana_engine.ass import AssRenderer, event, header
+    from kana_engine.runtime import resource_root
+
+    font = resource_root() / "resources/fonts/NotoSansCJKjp-Regular.otf"
+    with AssRenderer(font) as renderer:
+        x, y, w, h = renderer.measure("日本語", 96, 3)
+        script = header(640, 360, renderer.family, 96, 3)
+        script += event("日本語", 50, 60, 96, 0, 300, "#FFD950FF", curve=[[0, 30, 1], [80, 190, 2]],
+                        bounds=(50+x, 60+y, w, h))
+
+        def yellow(ms):
+            return sum(int(b.sum()) for _, _, b, c in renderer.images(script, 640, 360, ms) if c == 0xffd95000)
+
+        assert yellow(0) == 0 < yellow(150) < yellow(300) == yellow(600) < yellow(1250) < yellow(2000)
+
+
+def test_offline_decoder_preserves_order_and_can_skip_silence():
+    import numpy as np
+    from kana_engine.sofa import _decode
+
+    ids = np.array([0, 1, 0, 2, 0])
+    logits = np.full((30, 3), -20, dtype=np.float32)
+    logits[:15, 1] = 0
+    logits[15:, 2] = 0
+    edges = np.zeros(30, dtype=np.float32)
+    edges[14] = 1
+    decoded = _decode(ids, logits, edges)
+    assert [p[0] for p in decoded] == [1, 3]
+    assert 13 <= decoded[0][2] == decoded[1][1] <= 16
+    with pytest.raises(ValueError):
+        _decode(ids, logits[:1], edges[:1])
+
+
+def test_model_install_rejects_corruption_and_keeps_previous_file(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from hashlib import sha256
+    from io import BytesIO
+    import sys
+    from types import SimpleNamespace
+    from zipfile import ZipFile
+    from kana_engine import sofa_model as model
+
+    weights = b"test weights" * 100
+    monkeypatch.setattr(model, "SIZE", len(weights))
+    monkeypatch.setattr(model, "SHA256", sha256(weights).hexdigest())
+    path = model.model_path(tmp_path)
+    path.parent.mkdir()
+    path.write_bytes(b"0" * len(weights))
+    assert not model.installed(tmp_path)
+
+    def download(data):
+        archive = BytesIO()
+        with ZipFile(archive, "w", compression=8) as z:
+            z.writestr(model.MODEL + "/model.ckpt", data)
+        response = SimpleNamespace(raise_for_status=lambda: None, iter_content=lambda _: [archive.getvalue()])
+        monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(get=lambda *a, **kw: nullcontext(response)))
+        model.install(tmp_path)
+
+    with pytest.raises(ValueError, match="校验"):
+        download(b"1" * len(weights))
+    assert path.read_bytes() == b"0" * len(weights)
+    download(weights)
+    assert model.installed(tmp_path)
+    assert list(path.parent.iterdir()) == [path]

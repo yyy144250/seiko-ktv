@@ -10,7 +10,7 @@ Electron 通过 `python-runner.mjs` 启动 `scripts/export_review.py`：先
   时调用 `close()` 释放 libass，即使中途抛异常也会执行。
 - `lambda row, width=s["canvasWidth"], gap=gap: ...`：闭包。默认参数在
   定义时绑定当前值，避免循环里所有 lambda 都读到最后一次的变量。
-- `next(windows)`：从迭代器取出下一个填色窗口；`fill_windows` 返回的是
+- `next(windows)`：从迭代器取出下一个填色窗口；`estimated_windows` 返回的是
   迭代器而不是列表。
 - 工程时间是微秒（µs）；写入 ASS 前会量化成厘秒（cs，1 cs = 10 ms）。
 """
@@ -62,62 +62,70 @@ def groups(line, mode):
     return result
 
 
-def fill_windows(start, end, count):
-    """Estimate equal time for each grapheme or ruby group, in ASS centiseconds.
-
-    把 [start, end) 均分成 count 段，作为每个 grapheme / ruby 组的卡拉 OK
-    填色窗口。时间为 ASS 厘秒。
-
-    输入：
-    - start / end：开唱与句末，单位厘秒。
-    - count：单元个数，须为正。
-    输出：迭代器，依次给出 `(onset, finish)` 厘秒对。用整数除法，最后一段
-    吃掉余数，因此各段长度最多差 1 厘秒。
-    失败：count 为 0 时会在调用方 `sum(map(len, item["rows"]))` 处出问题；
-    本函数不单独校验。
-    """
-    points = [start + (end-start)*i//count for i in range(count+1)]
-    return iter(zip(points, points[1:]))
-
-
 def _canonical(text):
-    """去掉空白后的 NFC 文本，用来把对齐词拼回歌词组。"""
-    return "".join(unicodedata.normalize("NFC", text or "").split())
+    """Ignore non-singing separators without changing the rendered lyric."""
+    return regex.sub(r"[\s\p{P}]", "", unicodedata.normalize("NFC", text))
+
+
+def estimated_windows(start, end, lyric_groups):
+    """Estimate duration from kana when the line has no usable word alignment."""
+    weights = [len(regex.sub("[ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ]", "", _canonical(reading or base)))
+               for base, reading in lyric_groups]
+    total = sum(weights) or 1
+    last, count = start, 0
+    for weight in weights:
+        count += weight
+        finish = start + (end - start) * count // total
+        yield min(last, end - 1), max(start + 1, finish)
+        last = finish
 
 
 def fill_windows_from_words(start, end, group_texts, words):
-    """用对齐词时间给每个排版组分配填色窗口。对不上时返回 None，调用方退回均分。
+    """Intersect word and display spans in NFC code points, as in karaoke-fill.mjs.
 
-    输入：start/end 为句级厘秒；group_texts 为各组正文；words 含 text/startUs/endUs。
-    输出：与 group_texts 等长的 `(onset, finish)` 厘秒列表，或 None。
+    Split only inside a word. A ruby group can also cover several words.
+    Keep actual word boundaries and gaps instead of redistributing the line.
     """
-    if not group_texts or not words:
+    if not words or not group_texts:
         return None
-    windows, index, consumed = [], 0, ""
-    for group in group_texts:
-        need = _canonical(group)
-        if not need:
-            windows.append((start, start))
-            continue
-        text, word_start, word_end = "", None, None
-        while index < len(words) and len(_canonical(text)) < len(need):
-            word = words[index]
-            index += 1
-            if not isinstance(word.get("startUs"), int) or not isinstance(word.get("endUs"), int):
-                return None
-            if word_start is None:
-                word_start = word["startUs"]
-            word_end = word["endUs"]
-            text += word.get("text") or ""
-        if _canonical(text) != need or word_start is None or word_end is None:
+    spans, pending, previous = [], "", -1
+    for word in words:
+        if not isinstance(word, dict) or not isinstance(word.get("text"), str):
             return None
-        consumed += need
-        onset = max(start, (word_start + 5000) // 10000)
-        finish = min(end, max(onset + 1, (word_end + 5000) // 10000))
-        windows.append((onset, finish))
-    leftover = _canonical("".join((word.get("text") or "") for word in words[index:]))
-    if leftover or consumed != _canonical("".join(group_texts)):
+        text = _canonical(word["text"])
+        if not text:
+            continue
+        begin, finish = word.get("startUs"), word.get("endUs")
+        if type(begin) is not int or type(finish) is not int or not 0 <= begin <= finish or begin < previous:
+            return None
+        a, b = (begin + 5000) // 10000, (finish + 5000) // 10000
+        if a < start or b > end or (pending and (previous + 5000) // 10000 != a):
+            return None
+        previous = finish
+        if a == b:
+            if spans and spans[-1][2] == a and not pending:
+                spans[-1][0] += text
+            else:
+                pending += text
+            continue
+        spans.append([pending + text, a, b])
+        pending = ""
+    texts = [_canonical(group) for group in group_texts]
+    if pending or not spans or "".join(span[0] for span in spans) != "".join(texts):
         return None
+    offsets = []
+    for text, a, b in spans:
+        points = [a + (b - a) * i // len(text) for i in range(len(text) + 1)]
+        offsets.extend(zip(points, points[1:]))
+    windows, cursor, last = [], 0, start
+    for text in texts:
+        if not text:
+            windows.append((min(last, end - 1), last))
+            continue
+        onset = offsets[cursor][0]
+        cursor += len(text)
+        last = offsets[cursor - 1][1]
+        windows.append((onset, last))
     return windows
 
 
@@ -183,7 +191,7 @@ def measure_rows(rows, style):
     return sizes, total_h
 
 
-def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, visible_end, line_end):
+def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, visible_end, line_end, curves=None):
     """把各行单元放到画布坐标，并生成对应的 ASS Dialogue 事件。
 
     输入：
@@ -192,7 +200,7 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
     - gap：单元间距像素。
     - x_for_row：函数，输入一行，返回该行左边缘 x。
     - y：本块顶部 y。
-    - windows：`fill_windows` 迭代器，或 `None`（静态字幕）。
+    - windows：`estimated_windows` 迭代器，或 `None`（静态字幕）。
     - visible_start / visible_end / line_end：均为 ASS 厘秒。visible_* 是
       含 lead-in / 成对显示的可见窗口；line_end 是本句 Cue 量化后的结束。
     输出：`(runs, script)`。runs 写入 layout.json；script 为 ASS 事件文本。
@@ -204,6 +212,7 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
         x = x_for_row(row)
         for unit in row:
             # 无 windows 时整句静态显示；有 windows 时按单元依次取填色区间。
+            curve = next(curves) if curves else None
             onset, finish = next(windows) if windows else (line_end, line_end)
             for kind, text, metrics, size, origin_y, tint in [
                 ("body", unit["text"], unit["base"], style["fontSizePx"], y + ruby_h + (style["rubyGapPx"] if ruby_h else 0)-base_top, style["textColor"]),
@@ -216,7 +225,13 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
                 # 这样墨迹左缘才落在排版算出的 left。
                 run = {"kind": kind, "text": text, "x": left - dx, "y": origin_y, "size": size, "bounds": [left, origin_y+dy, width, height]}
                 runs.append(run)
-                if windows is None:
+                if curve:
+                    run["fillCurve"] = curve
+                    run["fillCs"] = [curve[0][0], curve[-1][1]]
+                    script += event(text, run["x"], run["y"], size, visible_start, visible_end, tint)
+                    script += event(text, run["x"], run["y"], size, curve[0][0], visible_end,
+                                    SUNG_COLOR, curve=curve, bounds=run["bounds"])
+                elif windows is None:
                     script += event(text, run["x"], run["y"], size, visible_start, visible_end, tint)
                 else:
                     # 卡拉 OK 填色窗口：
@@ -311,7 +326,7 @@ def _block_y(style, total_h):
     return style["canvasHeight"] - style["safeMarginYPx"] - total_h
 
 
-def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=None, karaoke=True, hold_ms=0):
+def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras=None, overlays=None, karaoke=True, hold_ms=0):
     """校验工程、测量字形、排版，并生成 layout 字典与 ASS 脚本。
 
     输入：
@@ -321,7 +336,7 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
     - karaoke：传入开唱时间时是否渐进填色，关闭后仍按开唱时间倒计时。
     - hold_ms：整组唱完后额外显示的毫秒数，不改变演唱和填色时间。
     - fill_words：可选，`lineId -> [{text,startUs,endUs}]`。能映射到排版组时
-      用声学词时间填色，否则退回均分。
+      用声学词时间填色，否则按读音长度估算。
     - overlays：可选，`lineId -> {romaji, translation, chorus}`，画在主字幕旁。
     输出：三元组 `(layout, script, font)`。
     - layout：含画布尺寸、每句 runs（像素坐标）、countdowns。Cue 时间仍为
@@ -482,15 +497,18 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, overlays=N
                 # 句末，则退回静态显示。有词时间时优先按词窗口填色。
                 vocal = max(start, (vocal_starts[cue["lineId"]] + 5000)//10000)
                 if vocal < end:
-                    group_texts = [unit["text"] for row in item["rows"] for unit in row]
+                    # Bracketed readings are a display decoration, not part of ASR text.
+                    lyric_groups = [g for g in groups(item["line"], "ruby") if g[0] != "\n"]
+                    group_texts = [base for base, reading in lyric_groups]
                     mapped = fill_windows_from_words(vocal, end, group_texts, (fill_words or {}).get(cue["lineId"]))
-                    windows = iter(mapped) if mapped else fill_windows(vocal, end, len(group_texts))
+                    windows = iter(mapped) if mapped else estimated_windows(vocal, end, lyric_groups)
             if item["side"] == "center":
                 x_for_row = lambda row, width=s["canvasWidth"], gap=gap: (width - row_width(row, gap))/2
             else:
                 origin = item["x"]
                 x_for_row = lambda row, origin=origin: origin
-            runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows, visible_start, visible_end, end)
+            curves = (fill_moras or {}).get(cue["lineId"]) if windows else None
+            runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows, visible_start, visible_end, end, iter(curves) if curves else None)
             script += chunk
             extra = (overlays or {}).get(cue["lineId"]) or {}
             overlay_y = item["y"] + item["total_h"] + max(8, s["rubySizePx"] * 0.35)

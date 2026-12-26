@@ -32,7 +32,7 @@ const HELP = `seiko 命令行
   lyrics set --project ID (--text 正文|--file 歌词文件) [--title 歌名]
   subtitles import --project ID --path 字幕文件
   instrumental import --project ID --path 伴奏文件
-  generate --project ID [--align true|false] [--smart-alignment true|false] [--audio separate|original|imported] [--model 模型]
+  generate --project ID [--align true|false] [--smart-alignment true|false] [--mora-alignment true|false] [--audio separate|original|imported] [--model 模型]
   review show --project ID
   review settings --describe
   review settings --project ID [--generation-id ID --revision 校对版本 (--patch JSON|--file 局部设置.json)]
@@ -93,6 +93,7 @@ async function argsFor(command, flags) {
   }
   if (command === 'generate') {
     args.align = boolFlag(flags.align, true);
+    args.moraAlignment = boolFlag(flags['mora-alignment'],undefined);
     args.smartAlignment = boolFlag(flags['smart-alignment'], undefined);
     args.audio = flags.audio;
     args.model = flags.model;

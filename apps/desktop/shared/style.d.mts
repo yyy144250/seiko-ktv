@@ -1,3 +1,5 @@
+export const FONT_SIZE: {min:number;max:number;rubyMax:number};
+export function linkedRubySize(size:number):number;
 export const BUNDLED_FONT: {id: string; name: string};
 export const DEFAULT_STYLE: {
   fontFamily: string; fontSizePx: number; rubySizePx: number;

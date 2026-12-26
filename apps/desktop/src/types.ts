@@ -23,7 +23,7 @@ export type LyricSearch={status:string;provider?:string;candidates?:{title:strin
 /** 导入 MV 后探测到的媒体元数据。`durationUs` 为微秒。 */
 export type MediaMetadata = {durationUs: number; width: number; height: number; videoCodec: string; audioCodec: string | null; channels: number | null; sampleRate: number | null; byteSize: number; sha256: string};
 /** 生成选项：是否对齐演唱时间、成片音轨、对齐用的本地 ASR 模型 id。 */
-export type GenerationOptions = {align: boolean; smartAlignment?:boolean; audio: 'separate' | 'original' | 'imported'; model: string};
+export type GenerationOptions = {moraAlignment?:boolean;align: boolean; smartAlignment?:boolean; audio: 'separate' | 'original' | 'imported'; model: string};
 type GenerationModel = {id: string; name: string};
 export type GenerationPreflight = {
   required: GenerationModel[]; missing: GenerationModel[]; message: string;
@@ -36,7 +36,7 @@ export type TimedWord = {text:string;startUs:number;endUs:number};
 /** 引擎排版结果，供预览对照导出坐标。 */
 export type LayoutPreview = {width:number;height:number;
   countdowns:{lineId:string;startUs:number;endUs:number;dots:number;x:number;y:number;radius:number;gap:number;border:number}[];
-  cues:{lineId:string;visibleStartUs:number;visibleEndUs:number;side:string;runs:{kind:string;text:string;x:number;y:number;size:number;bounds?:[number,number,number,number];fillCs?:[number,number]}[]}[]};
+  cues:{lineId:string;visibleStartUs:number;visibleEndUs:number;side:string;runs:{kind:string;text:string;x:number;y:number;size:number;bounds?:[number,number,number,number];fillCurve?:import('../shared/karaoke-fill.mjs').MoraCurve;fillCs?:[number,number]}[]}[]};
 /** 生成流水线中的一个阶段及其状态。 */
 export type GenerationPhase = {id: string; label: string; status: string; message?: string};
 /** 生成结果中的一行：正文、注音区间、可选时间轴。`readings` 的 start/end 是 Unicode 码点下标。 */
@@ -55,12 +55,13 @@ export type Generation = {readingCheck?:ReadingSummary;previousId?:string;id: st
  * 校对草稿中的一行。`startUs`/`endUs` 为演唱时间（微秒），未设置时为 `null`。
  * `pairWithNext` 控制左右双句布局；`confirmed` 表示人工已确认。
  */
-export type ReviewLine = {startLocked?:boolean;endLocked?:boolean;textConfirmed?:boolean;readingsConfirmed?:boolean;timingConfirmed?:boolean;id:string;sourceIds?:string[];surface:string;paragraphBreakBefore:boolean;pairWithNext?:boolean;readings:{start:number;end:number;reading:string}[];startUs:number|null;endUs:number|null;confirmed:boolean;words?:TimedWord[];translation?:string;chorus?:string;romaji?:string};
+export type MoraReport = {lines:ReviewLine[];count:number;message:string};
+export type ReviewLine = {mora?:import('../shared/karaoke-fill.mjs').MoraTiming;startLocked?:boolean;endLocked?:boolean;textConfirmed?:boolean;readingsConfirmed?:boolean;timingConfirmed?:boolean;id:string;sourceIds?:string[];surface:string;paragraphBreakBefore:boolean;pairWithNext?:boolean;readings:{start:number;end:number;reading:string}[];startUs:number|null;endUs:number|null;confirmed:boolean;words?:TimedWord[];translation?:string;chorus?:string;romaji?:string};
 /**
  * 校对草稿。`karaoke`/`countdown` 缺省视为开启；`layout` 缺省为左右双句。
  * `revision` 是乐观锁，保存时交给主进程。
  */
-export type Review = {karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;holdMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
+export type Review = {moraEnabled?:boolean;karaoke?:boolean;layout?:'single'|'pair';countdown?:boolean;generationId:string;revision:number;mode:'ruby'|'parentheses';audio:'original'|'instrumental';leadInMs?:number;holdMs?:number;style?:ReviewStyle;showRomaji?:boolean;showTranslation?:boolean;showChorus?:boolean;lines:ReviewLine[]};
 /** 校对预览可用的媒体 URL：原视频、伴奏、人声。 */
 export type ReviewMedia = {video:string;instrumental?:string;vocals?:string};
 /** 最近一次导出记录，用于判断成片是否对应当前校对 revision。 */
@@ -106,6 +107,7 @@ export interface KanaAPI {
   revealGeneration(value: {id: string}): Promise<Result<boolean>>;
   openReview(value:{generationId:string}):Promise<Result<Review>>;
   saveReview(value:Review):Promise<Result<Review>>;
+  alignMora(value:{generationId:string;revision:number}):Promise<Result<MoraReport>>;
   checkReadings(value:{generationId:string;revision:number}):Promise<Result<ReadingReport>>;
   refineLine(value:{generationId:string;revision:number;lineId:string;lastId?:string}):Promise<Result<TimingProposal>>;
   reviewMedia(value:{generationId:string}):Promise<Result<ReviewMedia>>;

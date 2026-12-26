@@ -7,10 +7,15 @@
 
 export const BUNDLED_FONT = {id: 'noto-sans-cjk-jp', name: 'Noto Sans CJK JP（内置）'};
 
+export const FONT_SIZE = {min:48, max:144, rubyMax:72};
+export function linkedRubySize(size) {
+  return Math.max(14, Math.min(FONT_SIZE.rubyMax, Math.round(size * 26 / 56)));
+}
+
 export const DEFAULT_STYLE = {
   fontFamily: BUNDLED_FONT.id,
-  fontSizePx: 56,
-  rubySizePx: 26,
+  fontSizePx: 80,
+  rubySizePx: linkedRubySize(80),
   textColor: '#FFFFFFFF',
   rubyColor: '#FFFFFFFF',
   outlineColor: '#000000FF',
@@ -64,8 +69,9 @@ function clampNumber(value, min, max, fallback) {
  */
 export function normalizeStyle(value) {
   const input = value && typeof value === 'object' ? value : {};
-  const fontSizePx = clampNumber(input.fontSizePx, 28, 96, DEFAULT_STYLE.fontSizePx);
-  const rubySizePx = clampNumber(input.rubySizePx, 14, 56, Math.round(fontSizePx * 26 / 56));
+  // Preserve existing 28–47 px projects until the user moves the slider.
+  const fontSizePx = clampNumber(input.fontSizePx, 28, FONT_SIZE.max, DEFAULT_STYLE.fontSizePx);
+  const rubySizePx = clampNumber(input.rubySizePx, 14, FONT_SIZE.rubyMax, linkedRubySize(fontSizePx));
   return {
     fontFamily: BUNDLED_FONT.id,
     fontSizePx,

@@ -13,10 +13,11 @@
  *   改一句歌词不会重新分离。
  */
 
-import { access, readFile, writeFile, mkdir, rename, stat, copyFile, readdir } from 'node:fs/promises';
+import { access, readFile, writeFile, mkdir, mkdtemp, rm, rename, stat, copyFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import {alignMoras} from './mora-alignment.mjs';
 import {checkAudioReadings, correctDraft} from './reading-check.mjs';
 import { cleanText, lyricLines, textDigest } from './domain.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
@@ -37,7 +38,9 @@ export function generationOptions(value) {
       || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
   if (value.smartAlignment!==undefined && typeof value.smartAlignment!=='boolean')
     throw new Error('smartAlignment 必须为布尔值');
-  return {align: value.align, audio: value.audio, model: canonicalAsrModel(value.model),
+  if (value.moraAlignment!==undefined && typeof value.moraAlignment!=='boolean')
+    throw new Error('moraAlignment 必须为布尔值');
+  return {...(value.moraAlignment ? {moraAlignment:true}:{}), align: value.align, audio: value.audio, model: canonicalAsrModel(value.model),
     ...(value.smartAlignment===undefined ? {} : {smartAlignment:value.smartAlignment})};
 }
 
@@ -204,6 +207,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       {id: 'separation', label: options.audio === 'imported' ? '导入伴奏' : '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
       {id: 'alignment', label: importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
       {id: 'pronunciation', label: '按音频核对平假名', status: 'pending'},
+      ...(options.moraAlignment ? [{id:'mora',label:'精细音拍对齐',status:options.align||importedCues?'pending':'skipped'}] : []),
     ], artifacts: []};
   // 原子提交：先写 tmp 再 rename 成 result.json，然后把克隆交给 publish，避免调用方改到内部对象。
   const commit = async () => {
@@ -399,6 +403,21 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       }
     });
     signal.throwIfAborted();
+    if (options.moraAlignment) await phase(5,async()=>{
+      const step=result.phases[5];
+      try {
+        const normalized=analysisAudio===path.join(prepared,'audio.wav') ? path.join(prepared,'normalized.wav') : undefined;
+        const candidate=await moraProposal({root,storage,video,generation:result,directory,normalized,
+          lines:result.lines,signal,runPython,onProgress});
+        result.lines=candidate.lines;
+        step.message=candidate.message;
+        if (candidate.count<result.lines.length) step.status='needs-review';
+      } catch(error) {
+        signal.throwIfAborted();
+        step.status='needs-review';
+        step.message='音拍对齐未完成，保留原时间。可在逐句校对中重试。';
+      }
+    });
     // 长任务期间用户可能替换了磁盘上的视频文件，结束前再对一次哈希。
     if (await hashFile(video.path,signal) !== video.metadata.sha256) throw new Error('视频在处理期间已变化，请重新检测素材');
     signal.throwIfAborted();
@@ -423,4 +442,34 @@ export function publicGeneration(result) {
   if (!result) return null;
   const {directory, ownerPid, ...view} = result;
   return view;
+}
+
+// Reuse the current separated voice even if the user removed the accompaniment.
+// A project without stems can still use a fresh, time-normalized original track.
+export async function moraProposal({root,storage,video,generation,directory,normalized,lines,signal,runPython,onProgress}) {
+  let audio;
+  if (generation.artifacts.some(a=>a.name==='vocals.wav')) {
+    const dir=path.join(storage,'generations',generation.id,'stems');
+    const report=JSON.parse(await readFile(path.join(dir,'report.json'),'utf8'));
+    audio=path.join(dir,'vocals.wav');
+    if (generation.videoSha256!==video.metadata.sha256 ||
+        await hashFile(audio,signal)!==report.artifacts.find(a=>a.file==='vocals.wav')?.sha256)
+      throw new Error('人声与当前素材不匹配，请重新检查分离结果');
+  } else {
+    const stems=await findVerifiedStems({root,storage,video,signal});
+    audio=stems ? path.join(stems.source,'vocals.wav') : normalized;
+  }
+  signal.throwIfAborted();
+  if (audio) return alignMoras({lines,audio,directory,signal,runPython,onProgress});
+
+  // Imported cue sheets and older projects may not have prepared audio.
+  const tmp=await mkdtemp(path.join(directory,'mora-audio-'));
+  try {
+    const prepared=path.join(tmp,'prepared');
+    await runPython('prepare_audio.py',[video.path,prepared],signal);
+    signal.throwIfAborted();
+    return await alignMoras({lines,audio:path.join(prepared,'normalized.wav'),directory,signal,runPython,onProgress});
+  } finally {
+    await rm(tmp,{recursive:true,force:true});
+  }
 }

@@ -45,17 +45,19 @@ node apps/desktop/cli/seiko.mjs review preview --project PROJECT_ID --at-ms 1750
 | 在窗口内看大一点 | 「大屏预览」或 T。播放器聚焦时 F 进入全屏，Esc 逐层退出。预览大小、循环、试听音轨和音量仅在窗口内生效。保留成片画幅。 |
 | 提前显示、延迟收起 | `leadInMs` 和 `holdMs` 各为 0–1500 的整数，默认 300 和 600。下一组出现时立即切换。仅影响预览、ASS、MP4。 |
 | 双句、注音、变色、倒计时 | `layout` 取 pair 或 single，`mode` 取 ruby 或 parentheses。`karaoke` 控制变色，`countdown` 只控制开场。 |
+| 精细音拍和词级变色切换 | 在 `review_settings` 将 `moraEnabled` 设为 true 或 false。仅在开启 `karaoke` 且该行已有有效音拍时使用。关闭后保留数据。 |
 | 罗马字、翻译或合唱 | `showRomaji`、`showTranslation`、`showChorus` 控制显示。翻译与合唱需有对应的逐句内容。 |
-| 字号、位置、颜色、画幅 | 在 `style` 中局部更新。单改 `fontSizePx` 会联动注音字号。要固定注音字号请同时传 `rubySizePx`。自定义尺寸用 custom 和偶数宽高。以 `--describe` 或 MCP 工具参数为准。 |
+| 字号、位置、颜色、画幅 | 在 `style` 中局部更新。`fontSizePx` 范围为 48–144，默认 80。单改正文字号会联动注音字号。要固定注音字号请同时传 `rubySizePx`。自定义尺寸用 custom 和偶数宽高。以 `--describe` 或 MCP 工具参数为准。 |
 | 导出原声或伴奏 | 校对设置 `audio` 取 original 或 instrumental。伴奏需已生成或导入。 |
 
 ## 查询某一秒为什么有字幕
 
-调用 `review_preview`，传入 `{"project":"PROJECT_ID","atMs":175000}` 查询 2 分 55 秒。`visible` 中 upcoming 表示提前或同组预显，singing 表示落在稿件的演唱区间，finished 表示唱完后仍在同组显示或停留。另看 `countdown` 判断开场提示。此查询只计算已保存的时间轴，不播放、不听音。若间奏被标为 singing，应核对起止时间和原声。
+调用 `review_preview`，传入 `{"project":"PROJECT_ID","atMs":175000}` 查询 2 分 55 秒。`visible` 中 upcoming 表示提前或同组预显，singing 表示落在稿件的演唱区间，finished 表示唱完后仍在同组显示或停留。另看 `countdown` 判断开场提示。`fillSource` 为 mora 时使用精细音拍，words 时使用对齐词时间并估算词内进度，estimated 时按读音长度估算，off 表示关闭变色。此查询只计算已保存的时间轴，不播放、不听音。若间奏被标为 singing，应核对起止时间和原声。
 
 ## 生成、逐句修改与导出
 
 - `generate` 的 `audio` 取 separate、original 或 imported。已导入且匹配的字幕时间优先。需要对齐时，`smartAlignment: false` 使用全曲对齐和异常片段复核，true 试用分段对齐。省略时跟随启动配置，默认全曲。CLI 对应 `--smart-alignment true|false`。关闭 `align` 可手动校时。
+- 生成时可传 `moraAlignment: true`（CLI 用 `--mora-alignment true`），需安装 SOFA 日语歌声模型并有导入或自动对齐的演唱时间。默认关闭。历史项目在桌面「逐句校对」点「计算音拍」，试听后保存。仅切换设置不会启动计算。保留已有的 `line.mora`，不要手写曲线。改正文、读音或演唱起止后该行原有音拍失效。
 - `review_show` 返回校对稿、问题和未确认数量。检查 `project.generation.lines` 中的读音证据和对齐警告。词典候选和待试听项都不能代替听音确认。
 - 需要改词、注音或时间时，向 `review_apply` 提交项目 ID 和完整 `review`。CLI 的 `review apply --file` 只接受 `value.review` 部分。行和词的起止时间用整数微秒。保留行 ID、来源、词时间、锁定和未修改的确认信息。未经用户核对，不要批量确认。
 - 导出 MP4 时选择新的文件名，检查同名 ASS 和布局 JSON。只有用户明确接受未确认稿时才启用 `allowUnreviewed` 或 `--allow-unreviewed`。

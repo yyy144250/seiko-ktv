@@ -1,6 +1,6 @@
 /** 与设置页共用当前平台的模型清单。只在一次批量生成内复用，下次重试重新检测。 */
 import {stat} from 'node:fs/promises';
-import {SEPARATOR_MODEL, resolveAsrModel} from '../shared/models.mjs';
+import {SOFA_MODEL, SEPARATOR_MODEL, resolveAsrModel} from '../shared/models.mjs';
 import {generationOptions, findVerifiedStems, hashFile} from './generation.mjs';
 import {runPython} from './python-runner.mjs';
 
@@ -20,6 +20,7 @@ export function createGenerationPreflight({root, signal, run = runPython}) {
     }
     const required = [];
     if (audio === 'separate') required.push({id: SEPARATOR_MODEL, name: '本地人声分离'});
+    if (options.moraAlignment && (align || importedCues)) required.push({id:SOFA_MODEL,name:'SOFA 日语歌声'});
     if (align && !importedCues) required.push({id: model, name: resolveAsrModel(model).name});
     if (required.length && !catalog) {
       const result = await run(root, 'manage_models.py', ['list'], signal);

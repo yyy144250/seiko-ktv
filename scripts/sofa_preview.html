@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>seiko · 音拍试听</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f8f6f4;color:#292637;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1020px;margin:auto;padding:32px 22px}
+header,.bar,.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:22px}
+strong{letter-spacing:.12em;font-size:13px;color:#9b3159}
+h1{font-size:28px;margin:2px 0}
+small,p{color:#716c7b;font-size:14px}
+button,select{color:inherit;background:white;border:1px solid #dbd7df;font:inherit;border-radius:10px;padding:8px 14px;cursor:pointer}
+button:disabled{opacity:.45;cursor:auto}
+#play{background:#a23260;color:white;border-color:#a23260}
+#stage{background:#211e30;color:#fff;border-radius:20px;padding:20px 28px;margin:15px 0}
+.track{padding:16px 0;border-bottom:1px solid #ffffff20}
+.track:last-child{border:none}
+.track label{font-size:13px;color:#ded9e7}
+.kana{display:flex;flex-wrap:wrap;gap:3px;line-height:1.6;font-size:clamp(20px,3.3vw,33px);font-weight:600;justify-content:center}
+.kana span{cursor:pointer;background:linear-gradient(to right,var(--color) var(--prog,0%),#faf8ff var(--prog,0%));background-clip:text;color:transparent}
+#scrub{width:100%;accent-color:#a23260}
+#stamp{margin-left:auto;font-variant-numeric:tabular-nums}
+#message{min-height:24px;color:#953151}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:right;font-size:14px}
+td,th{padding:8px 10px;border-bottom:1px solid #dedbe2}
+td:first-child,th:first-child{text-align:left}
+tr.active{background:#fae1e9}
+tbody tr{cursor:pointer}
+.sheet{overflow:auto;margin:10px 0 25px}
+h2{font-size:18px;margin:24px 0 4px}
+@media(max-width:680px){main{padding:15px}#stage{padding:12px}td,th{padding:6px;font-size:12px}table{min-width:480px}}
+</style>
+<main>
+<header><div><strong>seiko　/　LOCAL LAB</strong><h1>音拍对齐试听</h1><small id="summary"></small></div>
+<div class="bar"><button id="prev" aria-label="上一句">←</button><select id="line" aria-label="选择句子"></select><button id="next" aria-label="下一句">→</button></div></header>
+<div id="stage"></div>
+<audio preload="metadata" id="audio"></audio>
+<input id="scrub" type="range" step="0.001" aria-label="试听位置">
+<div class="controls"><button id="play">播放本句</button><button id="reset">回到句首</button>
+<select id="speed" aria-label="播放速度"><option value="1">原速</option><option value=".75">0.75 倍</option><option value=".5">0.5 倍</option></select>
+<label><input type="checkbox" id="loop"> 循环本句</label><span id="stamp"></span></div>
+<p id="message" role="status"></p>
+<p>三行共用同一条分离人声。点击任一音拍跳到对应位置。原方案按显示组内的进度推算，保守方案在稳定起点之间沿用原节奏。此页仅供试听，不修改校对稿。</p>
+<h2>本句音拍</h2>
+<small>起点为视频内的秒数。裁剪差为三次不同裁剪下同一音拍起点的最大差值。点击表格行可从该音拍前 0.25 秒试听。</small>
+<div class="sheet"><table><thead><tr><th>假名</th><th>原方案</th><th>SOFA</th><th>保守方案</th><th>裁剪差</th><th>保守方案依据</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>重复段一致性</h2>
+<p id="metric"></p>
+<small>用人声频谱独立匹配重复段，比较对应音拍起点。数值越小表示重复段越一致。此指标不能替代人工标注的准确率。</small>
+</main>
+<script>
+const report=/*REPORT*/null;
+const el=id=>document.getElementById(id), audio=el('audio'), selector=el('line'), seek=el('scrub');
+const tracks=[['原方案 · 词内估算','oldStartUs','oldEndUs','#ffd684'],['SOFA · 原始音拍','startUs','endUs','#70e4ce'],['保守方案 · 稳定起点','safeStartUs','safeEndUs','#ff93bf']];
+const lines=report.lines;
+let lo=0,hi=0,items=[],rows=[],line;
+function add(parent,tag,text){
+ const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;
+}
+el('summary').textContent=lines.length+' 句　·　'+lines.reduce((s,l)=>s+l.moras.length,0)+' 个音拍　·　仅本地人声';
+for(const l of lines) add(selector,'option','第 '+l.line+' 句　'+(l.startUs/1e6).toFixed(2)+' s');
+function move(time){
+ if(audio.readyState)audio.currentTime=Math.max(lo,Math.min(hi,time));
+ paint();
+}
+function select(i){
+ audio.pause();selector.selectedIndex=i;line=lines[i];items=[];rows=[];
+ el('stage').replaceChildren();el('rows').replaceChildren();
+ el('prev').disabled=i===0;el('next').disabled=i===lines.length-1;
+ lo=Math.max(0,line.startUs/1e6-.42);hi=line.endUs/1e6+.42;seek.min=lo;seek.max=hi;
+ el('message').textContent=line.error||line.warnings.join('　·　')||'';
+ for(const [name,start,end,color] of tracks){
+  const block=add(el('stage'),'div','');block.className='track';
+  add(block,'label',name).style.color=color;
+  const group=add(block,'div','');group.className='kana';group.lang='ja';
+  for(const m of line.moras){
+   const node=add(group,'span',m.kana);node.style.setProperty('--color',color);
+   node.onclick=()=>move(m[start]/1e6);items.push([node,m[start],m[end]]);
+  }
+ }
+ for(const m of line.moras){
+  const tr=add(el('rows'),'tr','');rows.push(tr);
+  tr.onclick=()=>move(m.startUs/1e6-.25);
+  add(tr,'td',m.kana);
+  for(const [,start] of tracks)add(tr,'td',(m[start]/1e6).toFixed(3));
+  const t=[m.startUs,m.repeatStartUs,m.tightStartUs];
+  add(tr,'td',Math.round((Math.max(...t)-Math.min(...t))/1000)+' ms');
+  add(tr,'td',m.fallback||'稳定起点');
+ }
+ move(lo);
+}
+function paint(){
+ const t=audio.currentTime*1e6;seek.value=t/1e6;
+ el('stamp').textContent=(t/1e6).toFixed(3)+' s';
+ for(const [node,a,b] of items)node.style.setProperty('--prog',Math.min(100,Math.max(0,(t-a)*100/Math.max(1,b-a)))+'%');
+ rows.forEach((tr,i)=>tr.classList.toggle('active',t>=line.moras[i].startUs&&t<line.moras[i].endUs));
+}
+function tick(){
+ if(audio.paused)return;
+ if(audio.currentTime>=hi){
+  if(el('loop').checked)audio.currentTime=lo;else audio.pause();
+ }
+ paint();if(!audio.paused)requestAnimationFrame(tick);
+}
+audio.onloadedmetadata=()=>move(lo);
+audio.onerror=()=>el('message').textContent='无法打开分离人声。请在本机浏览器中打开报告，并保留原项目和报告的相对位置。';
+audio.onplay=()=>{el('play').textContent='暂停';requestAnimationFrame(tick)};
+audio.onpause=()=>{el('play').textContent='播放本句';paint()};
+audio.onseeked=paint;
+el('play').onclick=async()=>{
+ if(!audio.paused)return audio.pause();
+ if(audio.currentTime>=hi||audio.currentTime<lo)move(lo);
+ try{await audio.play()}catch{el('message').textContent='播放失败，请检查本地人声文件。'}
+};
+el('reset').onclick=()=>move(lo);
+el('speed').onchange=e=>audio.playbackRate=Number(e.target.value);
+seek.oninput=()=>move(Number(seek.value));
+el('prev').onclick=()=>select(selector.selectedIndex-1);
+el('next').onclick=()=>select(selector.selectedIndex+1);
+selector.onchange=()=>select(selector.selectedIndex);
+const quantile=(arr,p)=>{const i=(arr.length-1)*p,lo=Math.floor(i);return Math.round(arr[lo]+(arr[Math.ceil(i)]-arr[lo])*(i-lo))};
+el('metric').textContent=report.repeats.length?tracks.map(([name,k])=>{
+ const a=report.repeats.flatMap(r=>r.differenceMs[k]).sort((a,b)=>a-b);
+ return name.split(' ·')[0]+'　中位数 '+quantile(a,.5)+' ms，P95 '+quantile(a,.95)+' ms';
+}).join('　/　'):'未找到可对照的重复段。';
+select(0);audio.src=report.audio;
+</script>
+</html>

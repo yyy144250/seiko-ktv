@@ -121,6 +121,7 @@ def main():
         "--paths", str(root/"engine"), "--add-data", f"{root/'docs/contracts/project.schema.json'}:docs/contracts",
         "--add-data", f"{root/'resources/fonts'}:resources/fonts",
         "--add-data", f"{root/'resources/readings'}:resources/readings",
+        "--add-data", f"{root/'resources/licenses'}:resources/licenses",
         "--collect-all", "fugashi", "--collect-all", "unidic_lite",
         ]
     # --add-binary 的目标目录 `native` 会落到 onedir 的 `_internal/native/`。

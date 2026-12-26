@@ -288,3 +288,20 @@ def test_hold_extends_visible_group_only_and_respects_lead_in_and_video_end(proj
     for invalid in (-1, 1501, True, .5, "100"):
         with pytest.raises(ValueError, match="hold"):
             build_layout(path, hold_ms=invalid)
+
+
+@pytest.mark.parametrize("mode", ["parentheses", "ruby"])
+def test_fill_uses_sung_text_in_both_modes(project, tmp_path, mode):
+    font = resource_root() / "resources/fonts/NotoSansCJKjp-Regular.otf"
+    project["assets"][1].update(location={"kind": "external", "path": str(font)},
+                                byteSize=font.stat().st_size, sha256=digest(font))
+    project["style"].update(mode=mode, fontSizePx=144, rubySizePx=67)
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(project))
+    words = [{"text": "今日は", "startUs": 1000000, "endUs": 1600000},
+             {"text": "静かな朝です", "startUs": 2500000, "endUs": 4500000}]
+    layout, ass, _ = build_layout(path, vocal_starts={"line-demo": 1000000}, fill_words={"line-demo": words})
+    runs = [run for run in layout["cues"][0]["runs"] if run["kind"] == "body"]
+    assert [run["fillCs"] for run in runs[:2]] == [[100, 140], [140, 160]]
+    assert runs[2]["fillCs"][0] == 250
+    assert r"\kf40" in ass
