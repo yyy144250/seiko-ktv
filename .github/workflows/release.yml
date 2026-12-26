@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -27,6 +27,7 @@ jobs:
           test "${GITHUB_REF_NAME}" = "v${version}"
           test -f "docs/releases/${GITHUB_REF_NAME}.md"
           test "$(uname -m)" = "arm64"
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "15"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -57,6 +58,10 @@ jobs:
           .venv/bin/python scripts/audit_bundle.py dist/seiko-worker
           mkdir -p "dist/releases/${GITHUB_REF_NAME}"
           .venv/bin/python scripts/package_desktop.py --release --dmg --output "dist/releases/${GITHUB_REF_NAME}/seiko.app"
+          app_worker="dist/releases/${GITHUB_REF_NAME}/seiko.app/Contents/Resources/seiko-worker/seiko-worker"
+          "$app_worker" manage_models.py list
+          "$app_worker" check_mlx.py
+          SEIKO_MLX_DEVICE=cpu "$app_worker" check_mlx.py
           mkdir -p dist/upload
           cp "dist/releases/${GITHUB_REF_NAME}/seiko-${GITHUB_REF_NAME#v}-macos-arm64.zip" dist/upload/
           cp "dist/releases/${GITHUB_REF_NAME}/seiko-${GITHUB_REF_NAME#v}-macos-arm64.dmg" dist/upload/

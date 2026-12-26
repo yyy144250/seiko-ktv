@@ -32,7 +32,9 @@ import { moraProposal, generateArtifacts, generationOptions, publicGeneration, h
 import {checkAudioReadings} from './reading-check.mjs';
 import {installPreviewPermissions} from './preview-permissions.mjs';
 import {generateBatch} from './batch-generation.mjs';
-import {createGenerationPreflight, requireAsrModel} from './generation-preflight.mjs';
+import {configureModels} from './model-store.mjs';
+import {ensureLocalModels} from './model-download.mjs';
+import {createGenerationPreflight} from './generation-preflight.mjs';
 import { cleanText, lyricLines, validateProfile, publicProfile, textDigest } from './domain.mjs';
 import { requestModel } from './model-client.mjs';
 import {planRange, applyTimingProposal} from '../shared/review-anchors.mjs';
@@ -44,7 +46,7 @@ import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong,collectionPath,collectionOf} from './library.mjs';
 import {attachVideos,songTitle} from './projects.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
-import {SOFA_MODEL, SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
+import {SOFA_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 import {trashName} from '../shared/platform.mjs';
 import {recoverInterrupted, previousGenerationId, restoreGeneration} from './recovery.mjs';
 import {chooseExportPath} from './export-dialog.mjs';
@@ -64,7 +66,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = app.isPackaged ? process.resourcesPath : path.resolve(here, '../../..');
 // 数据目录：环境变量优先；打包后放到系统 appData/seiko；开发态放到仓库 .local/desktop。
 let storage = path.resolve(process.env.KANA_DESKTOP_DATA || (app.isPackaged?path.join(app.getPath('appData'),'seiko'):path.join(root, '.local/desktop')));
-process.env.KANA_MODEL_DIR ||= app.isPackaged?path.join(storage,'models'):path.join(root,'.local/models');
+configureModels(root,{packaged:app.isPackaged,appData:app.getPath('appData')});
 process.env.KANA_WORK_DIR=storage;
 // 打包后把随 worker 分发的 native 工具 prepend 到 PATH；开发态接入仓库 .local/native 和 .local/bin。
 if(app.isPackaged)process.env.PATH=path.join(root,'seiko-worker','_internal','native')+path.delimiter+process.env.PATH;
@@ -174,7 +176,7 @@ function progress(message, ratio=null) { if (window && !window.isDestroyed()) wi
  * 输入/输出与 executePython 相同：成功返回 stdout 字符串。
  */
 async function runPython(script, args, signal = active.controller.signal, options) {
-  return executePython(root, script, args, signal, options);
+  return executePython(root, script, args, signal, {onProgress:update=>progress(update.message),...options});
 }
 
 /** 把当前任务名称写进拒绝文案，避免只剩「请等待当前任务完成」。 */
@@ -457,15 +459,29 @@ handle('cache:clear',()=>task(async()=>{
 }), {label:'清理临时缓存'});
 
 // —— IPC：models:list / models:install ——
-// 列表与安装都走本地 Python。安装允许联网（allowNetwork），并只接受已知 ASR 或分离模型 id。
-handle('models:list', ()=>task(signal=>executePython(root,'manage_models.py',['list'],signal).then(value=>JSON.parse(value)), {label:'读取模型列表'}));
+async function confirmModels(missing) {
+  const total=missing.reduce((sum,item)=>sum+item.mb,0);
+  const size=total>=1024?(total/1024).toFixed(1)+' GB':total+' MB';
+  const answer=await dialog.showMessageBox(window,{
+    type:'question',buttons:['下载并继续','取消'],defaultId:0,cancelId:1,
+    message:'本次需要下载 '+missing.length+' 个模型，约 '+size,
+    detail:missing.map(m=>m.name).join('、')+'。仅下载缺少的模型，不上传歌词或视频。完成后自动继续本次任务。',
+  });
+  return answer.response===0;
+}
+
+function ensureModels(ids,signal,confirm=confirmModels) {
+  return ensureLocalModels(ids,{signal,run:runPython,confirm,progress});
+}
+
+async function modelList(signal) {
+  return JSON.parse(await runPython('manage_models.py',['list'],signal));
+}
+handle('models:list', ()=>task(modelList, {label:'读取模型列表'}));
 handle('models:install', input=>task(async signal=>{
-  if(!isAsrModel(input.id) && input.id!==SEPARATOR_MODEL && input.id!==SOFA_MODEL)throw new Error('未知模型');
-  const modelId=[SEPARATOR_MODEL,SOFA_MODEL].includes(input.id)?input.id:canonicalAsrModel(input.id);
-  progress('正在下载并检查本地模型，首次下载可能需要几分钟…');
-  const value=await executePython(root,'manage_models.py',['install','--model',modelId],signal,{allowNetwork:true});
-  return JSON.parse(value.trim().split('\n').at(-1));
-}), {label:'安装模型'});
+  await ensureModels([input.id],signal,null);
+  return modelList(signal);
+}, {label:'安装模型'}));
 
 // —— IPC：draft:save ——
 // revision 必须等于当前 state.revision，这是乐观锁：防止过期页面覆盖新草稿。
@@ -622,10 +638,10 @@ handle('generation:start', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id || input.revision !== state.revision || cleanText(input.text) !== state.text) throw new Error('素材或歌词已变化，请保存当前草稿后再生成');
   const options = generationOptions(input.options);
   const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
-  const {missing,message}=await createGenerationPreflight({root,signal})({
+  const {missing}=await createGenerationPreflight({root,signal})({
     storage,video:state.video,options,importedCues,importedInstrumental:state.importedInstrumental,
   });
-  if(missing.length)throw new Error(message);
+  if(missing.length)await ensureModels(missing.map(m=>m.id),signal);
   if(input.videoId !== state.video?.id || input.revision !== state.revision)throw new Error('素材或歌词已变化，请重新生成');
   let snapshot;
   try { snapshot = protectedReview(state); }
@@ -760,7 +776,7 @@ async function reviewAudioTask(input, signal, readingsOnly) {
   const duration = video.metadata.durationUs;
   const groups = readingsOnly ? null : planRange(review, firstId, lastId, duration);
   if (await hashFile(video.path,signal) !== video.metadata.sha256) throw new Error('视频已变化，请重新检测素材');
-  await requireAsrModel({root,signal,model:generation.options.model});
+  await ensureModels([generation.options.model],signal);
   const directory=path.join(storage,'refinements',randomUUID());await mkdir(directory,{recursive:true});
   let audio=path.join(storage,'generations',generation.id,'stems/vocals.wav');
   if(!generation.artifacts.some(a=>a.name==='vocals.wav')) {
@@ -794,9 +810,7 @@ handle('review:mora', input=>task(async signal=>{
   const {review,video}=state;
   if (!review || review.generationId!==generation.id || review.revision!==input.revision)
     throw new Error('请先保存当前校对');
-  const {models}=JSON.parse(await runPython('manage_models.py',['list'],signal));
-  if (!models.some(model=>model.id===SOFA_MODEL && model.installed))
-    throw new Error('请先在「模型设置」安装 SOFA 日语歌声模型');
+  await ensureModels([SOFA_MODEL],signal);
   if(await hashFile(video.path,signal)!==video.metadata.sha256) throw new Error('视频已变化，请重新检测素材');
   const directory=path.join(storage,'refinements',randomUUID());
   await mkdir(directory,{recursive:true});
@@ -943,10 +957,20 @@ handle('lyrics:fetch',input=>task(async signal=>{
 handle('library:batch-generate', input => task(async signal => {
   await saving;
   await checkLibrary(config.root);
+  let check=createGenerationPreflight({root,signal});
+  const blocked=new Set();
   return generateBatch({
     root, libraryRoot: config.root, songs: await listSongs(config.root),
     options: generationOptions(input.options), signal, progress, runPython,
-    checkModels: createGenerationPreflight({root, signal}),
+    checkModels: async request=>{
+      const result=await check(request);
+      const ids=result.missing.map(m=>m.id);
+      if (!ids.length || ids.some(id=>blocked.has(id))) return result;
+      try { await ensureModels(ids,signal); }
+      catch(error) { ids.forEach(id=>blocked.add(id)); throw error; }
+      check=createGenerationPreflight({root,signal});
+      return check(request);
+    },
   });
 }), {label:'批量生成'});
 
@@ -974,7 +998,7 @@ handle('audio:transcribe', input => task(async signal => {
   const baseText = cleanText(input.text);
   if (input.profileId === 'local') {
     if (!isAsrModel(input.localModel)) throw new Error('未知本地模型');
-    await requireAsrModel({root,signal,model:input.localModel});
+    await ensureModels([input.localModel],signal);
   }
   const job = path.join(storage, 'jobs', randomUUID());
   await mkdir(job, {recursive: true});

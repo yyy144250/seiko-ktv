@@ -28,14 +28,24 @@ def _backend(model_id):
     path = resolve_model_path(resolve_asr_model(model_id)["id"], cache, download=False)
     options = {**transcription_options(backend), "word_timestamps": False}
     if backend == "mlx":
-        from mlx_whisper import transcribe
-        from mlx_whisper.tokenizer import get_tokenizer
+        from .mlx_runtime import mlx_device
+        cpu = mlx_device()["device"] == "cpu"
+        if cpu:
+            from whisper.tokenizer import get_tokenizer
+            from .whisper_cpu import cpu_score, load_cpu
+            model = load_cpu(path)
+            options["fp16"] = False
+        else:
+            from mlx_whisper import transcribe
+            from mlx_whisper.tokenizer import get_tokenizer
         tokenizer = get_tokenizer(True, num_languages=100, language="ja", task="transcribe")
         suppressed = _suppressed(tokenizer.eot, tokenizer.decode, tokenizer.encode)
         options["verbose"] = None
-        score = partial(mlx_score, path, tokenizer)
+        score = partial(cpu_score, model, tokenizer) if cpu else partial(mlx_score, path, tokenizer)
 
         def decode(pcm):
+            if cpu:
+                return model.transcribe(pcm, suppress_tokens=suppressed.copy(), **options)["segments"]
             result = transcribe(pcm, path_or_hf_repo=str(path), suppress_tokens=suppressed.copy(), **options)
             return result["segments"]
     else:

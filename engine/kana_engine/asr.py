@@ -21,6 +21,7 @@ from __future__ import annotations
 from importlib.metadata import version
 from pathlib import Path
 
+from .mlx_runtime import mlx_device
 from .models import asr_backend, asr_download_patterns, asr_model_installed, asr_repo, resolve_asr_model
 
 
@@ -119,6 +120,10 @@ def transcribe_pcm(pcm, model_path):
     backend = asr_backend()
     options = transcription_options(backend)
     if backend == "mlx":
+        if mlx_device()["device"] == "cpu":
+            from .whisper_cpu import load_cpu
+            options["fp16"] = False
+            return load_cpu(model_path).transcribe(pcm, **options), options
         from mlx_whisper import transcribe
         return transcribe(pcm, path_or_hf_repo=str(model_path), **options), options
     from faster_whisper import WhisperModel
@@ -158,9 +163,15 @@ def load_aligner(model_path):
     """
     backend = asr_backend()
     if backend == "mlx":
-        import mlx.core as mx
+        device = mlx_device()
         import stable_whisper
-        return stable_whisper.load_mlx_whisper(str(model_path), dtype=mx.float16), {"device": str(mx.default_device())}
+        if device["device"] == "cpu":
+            from .whisper_cpu import load_cpu
+            model = load_cpu(model_path)
+            stable_whisper.modify_model(model)
+            return model, device.copy()
+        import mlx.core as mx
+        return stable_whisper.load_mlx_whisper(str(model_path), dtype=mx.float16), device.copy()
     import stable_whisper
     device = faster_whisper_device()
     try:
@@ -184,9 +195,11 @@ def runtime_report():
     """
     backend = asr_backend()
     if backend == "mlx":
+        if mlx_device()["device"] == "cpu":
+            return {"provider": "openai-whisper", "providerVersion": version("openai-whisper"), **mlx_device()}
         import mlx.core as mx
         return {"provider": "mlx-whisper", "providerVersion": version("mlx-whisper"),
-                "mlxVersion": version("mlx"), "device": str(mx.default_device()),
+                "mlxVersion": version("mlx"), **mlx_device(),
                 "peakMemoryBytes": mx.get_peak_memory()}
     device = faster_whisper_device()
     report = {"provider": "faster-whisper", "providerVersion": version("faster-whisper"),
@@ -200,7 +213,9 @@ def alignment_provider():
     """返回写入对齐报告的 provider 名称。
 
     输入：无。
-    输出：MLX 为 `"stable-ts-mlx"`，否则为 `"stable-ts-faster-whisper"`。
+    输出：区分 MLX、Mac CPU 回退和 faster-whisper。
     失败：平台不受支持时由 `asr_backend` 抛 `ValueError`。
     """
+    if asr_backend() == "mlx" and mlx_device()["device"] == "cpu":
+        return "stable-ts-whisper-cpu"
     return "stable-ts-mlx" if asr_backend() == "mlx" else "stable-ts-faster-whisper"

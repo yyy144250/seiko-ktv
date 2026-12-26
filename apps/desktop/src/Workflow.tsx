@@ -163,7 +163,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
     }, 150);
     return () => { current = false; window.clearTimeout(timer); };
   }, [canCheck, videoId, revision, options, checkGeneration, retry, importedInstrumental?.sha256]);
-  const canStart = canCheck && check?.missing.length === 0;
+  const canStart = canCheck && !!check && !checkError;
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 03 · GENERATE</p>
       <h1>生成字幕与伴奏</h1><p>确认素材与生成内容，处理结果会作为可检查的候选保存。</p></div>
@@ -217,6 +217,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
                 {item.name} · {check.missing.some(m=>m.id===item.id) ? '缺少模型' : item.id===SEPARATOR_MODEL && check.reuseStems ? '已校验可复用的伴奏和人声' : '已安装'}
               </p>) : <p className="help">当前选项无需安装分离或对齐模型。</p>}
             {(checkError || check?.missing.length) ? <div className="review-controls">
+              {!!check?.missing.length && <p className="help">开始生成时可一次下载所缺模型，完成后自动继续。</p>}
               <button type="button" onClick={onModels}>前往模型设置</button>
               {check?.missing.some(m=>m.id===SOFA_MODEL) && <button type="button" onClick={()=>onOptions({...options,moraAlignment:false})}>改用词级变色</button>}
               {check?.missing.some(m=>m.id===SEPARATOR_MODEL) && <button type="button" onClick={()=>onOptions({...options,audio:'original'})}>改用原声</button>}
@@ -226,7 +227,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
           </div>}
           <p className="help">生成过程在本机执行，不发送歌词或音频。</p>
         </fieldset>
-        <div className="step-actions"><button className="primary" disabled={!canStart} onClick={onStart}>{busy ? '正在处理…' : generation ? '重新生成候选' : '开始生成'}</button>{busy && <button onClick={onCancel}>取消任务</button>}
+        <div className="step-actions"><button className="primary" disabled={!canStart} onClick={onStart}>{busy ? '正在处理…' : check?.missing.length ? '下载所需模型并生成' : generation ? '重新生成候选' : '开始生成'}</button>{busy && <button onClick={onCancel}>取消任务</button>}
           <p className="help">修改歌词后需先保存。每次生成使用独立结果目录，保留已有正文与历史产物。</p></div>
       </section>
       <aside className="review-panel"><span className="mini-label">任务与结果</span><h2>{generation ? phaseStatus[generation.status] || generation.status : '准备好后开始生成'}</h2>

@@ -96,8 +96,11 @@ def main():
     cache_report = None
     if args.coarse_cache:
         options = transcription_options(asr_backend())
+        runtime = runtime_report()
+        if runtime["provider"] == "openai-whisper":
+            options["fp16"] = False
         identity = cache_identity(args.video_sha256, audio_hash, args.model, local_model.name,
-                                  manifest, runtime_report(), options, trim)
+                                  manifest, runtime, options, trim)
         result, cache_report = cached_transcription(
             args.coarse_cache, identity, lambda: transcribe_pcm(pcm, local_model)[0])
     else:

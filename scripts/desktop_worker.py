@@ -52,13 +52,13 @@ if __name__=='__main__':
 # import 图把桌面 worker 需要的包收进 onedir 产物。
 import inspect_media, generate_readings, prepare_audio, separate_local
 import transcribe_local, align_local, export_review, refine_line, lyrics_source, manage_models
-import import_instrumental, align_mora
+import import_instrumental, align_mora, check_mlx
 
 # TASKS：allowlist。键是 Electron 传入的脚本文件名，值是该模块的 main 函数。
 # 未列入的脚本（如 import_audio_lyrics.py、validate_s0.py）不能通过打包 worker 调用。
 TASKS={module.__name__+'.py':module.main for module in (
     inspect_media,generate_readings,prepare_audio,separate_local,transcribe_local,
-    align_local,export_review,refine_line,lyrics_source,manage_models,import_instrumental,align_mora)}
+    align_local,export_review,refine_line,lyrics_source,manage_models,import_instrumental,align_mora,check_mlx)}
 
 if __name__=='__main__':
     try:

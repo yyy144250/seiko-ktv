@@ -104,6 +104,14 @@ def native_binaries():
     return files
 
 
+def check_mlx_target(read_wheel):
+    for name in ("mlx", "mlx-metal"):
+        metadata = read_wheel(name) or ""
+        tags = [line for line in metadata.splitlines() if line.startswith("Tag: ")]
+        if not any(line.endswith("-macosx_15_0_arm64") for line in tags):
+            raise RuntimeError(f"{name} 必须使用 macOS 15 arm64 构建，请按 requirements-audio.lock 重装依赖")
+
+
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--desktop',action='store_true');options=parser.parse_args()
     root = resource_root()
@@ -132,8 +140,11 @@ def main():
         packages = ['stable_whisper','audio_separator','tiktoken','certifi']
         metadata = ['stable-ts','audio-separator']
         if sys.platform == 'darwin':
+            from importlib.metadata import distribution
+            check_mlx_target(lambda name: distribution(name).read_text("WHEEL"))
             packages += ['mlx','mlx_whisper']
-            metadata += ['mlx-whisper','mlx']
+            args += ['--hidden-import','safetensors.torch']
+            metadata += ['mlx-whisper','mlx','mlx-metal']
         elif sys.platform == 'win32':
             packages += ['faster_whisper','ctranslate2']
             metadata += ['faster-whisper','ctranslate2']
@@ -161,6 +172,10 @@ def main():
             raise RuntimeError('Worker sources changed during build; rebuild before packaging')
         worker=root/'dist/seiko-worker'
         if sys.platform == 'darwin':
+            def bundled_wheel(name):
+                wheel, = (worker / "_internal").glob(name.replace("-", "_") + "-*.dist-info/WHEEL")
+                return wheel.read_text()
+            check_mlx_target(bundled_wheel)
             sign_macos_worker(worker)
         (worker/'build.json').write_text(json.dumps({'version':version,'sourceDigest':source_digest,
             'sourceCommit':source_commit(),'executableSha256':sha256(worker/executable_name('seiko-worker')),

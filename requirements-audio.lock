@@ -41,8 +41,9 @@ macholib==1.16.4
 markupsafe==3.0.4
 ml-collections==1.1.0
 ml-dtypes==0.6.0
-mlx==0.32.4
-mlx-metal==0.32.4
+# Install the macOS 15 builds even on newer release hosts. Version alone also matches Metal 4.
+mlx @ https://files.pythonhosted.org/packages/6d/92/7a999dcf6460525a31e555905cdca2f835ec0d786c528e969e04cd00d158/mlx-0.32.4-cp312-cp312-macosx_15_0_arm64.whl#sha256=f0604cb3015091f285c79c7b7dbfcabcfa9948248728c7bab6e0263513c3d3fe
+mlx-metal @ https://files.pythonhosted.org/packages/54/8c/9754dd6c4db485037f59cc8be6495738e14cdeb8bf19d5bddb5e96da890f/mlx_metal-0.32.4-py3-none-macosx_15_0_arm64.whl#sha256=9f0a3cc26d89724434d9684932fc6f3e4e83669d2a895d858ed2c8a55eb84e8b
 mlx-whisper==0.4.3
 more-itertools==11.2.1
 mpmath==1.3.0
@@ -82,6 +83,7 @@ six==1.17.0
 soundfile==0.14.0
 soupsieve==4.0.1
 soxr==1.1.0
+safetensors==0.6.2
 stable-ts==2.19.1
 sympy==1.14.0
 threadpoolctl==3.7.0

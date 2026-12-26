@@ -12,7 +12,7 @@
 
 自动发布走 GitHub Actions，工作流文件是 `.github/workflows/release.yml`。推送与 `VERSION` 一致的 `v*` 标签后：
 
-1. `macos-latest` 安装依赖，运行 `scripts/prepare_native.py` 准备可搬迁的 ffmpeg / libass，测试后打出 macOS ZIP 和 DMG。
+1. [`macos-15` Apple Silicon 构建机](https://github.com/actions/runner-images/blob/main/README.md) 安装依赖，运行 `scripts/prepare_native.py` 准备可搬迁的 ffmpeg / libass，测试后打出 macOS ZIP 和 DMG。
 2. `windows-latest` 用 MSYS2 安装 libass，同样准备原生工具并打出 Windows ZIP。
 3. 两个平台都成功后，`assemble_release.py` 合并产物，`publish_release.py` 创建 draft prerelease，核对远程 SHA-256 后再公开。
 
@@ -49,6 +49,12 @@ git push origin vX.Y.Z
 发布脚本先建立草稿、上传两个平台的安装包、manifest 和校验清单，再核对 GitHub 返回的每个资产字节数和 SHA-256，通过后发布 prerelease。失败保留草稿，不暴露不完整下载；重试前检查已有草稿，不通过覆盖资产改变历史版本。大文件只作为 Release 附件上传，Git 仅保存源码、文档与小型资源。
 
 首版说明见 [v0.1.0](../releases/v0.1.0.md)。运行环境、模型权重和项目格式拥有独立的兼容约束，应用版本递增不自动意味着项目格式需要迁移。
+
+## macOS 15 的 MLX 发布检查
+
+从 v0.10.1 开始，`requirements-audio.lock` 固定 Python 3.12 的 macOS 15 ARM64 版 mlx、mlx-metal 下载地址和校验值。相同版本号也可能对应更高系统要求的二进制文件。更新时同时检查两份 wheel，构建前和冻结后各检查一次 WHEEL 标签。CI 在 macOS 15 对签名后的应用运行模型清单、自动设备选择和 CPU 试算。
+
+本地验收应挂载 DMG，复制应用到单独目录后运行其中的 `Contents/Resources/seiko-worker/seiko-worker check_mlx.py`。硬件支持 Metal 时检查输出是否为 gpu。用 `SEIKO_MLX_DEVICE=cpu` 单独测试回退。每次 Whisper 工作进程会隔离运行一次试算，防止不兼容的 Metal 依赖在导入时中止整个任务。CPU 路径用 PyTorch 直接读取现有的两种受支持的 Whisper 权重。请用有权使用的本机音频检查实际听写、对齐和音频核对结果，单独的模型清单无法证明这些功能可用。
 
 ## 2026-11-06 开发包
 

@@ -24,6 +24,7 @@ import {initialize, checkLibrary, projectFolder, createSong, blank, readSong, sa
 import {attachVideos, songTitle} from './projects.mjs';
 import {runPython} from './python-runner.mjs';
 import {protectedReview, publishReview, openReview, validateReview, requireExportable, reviewIssues} from './review.mjs';
+import {configureModels} from './model-store.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
 import {parseSubtitles} from './subtitle-import.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
@@ -107,7 +108,7 @@ export class Studio {
   async ready() {
     if (this.config) return this.config;
     mkdirSync(this.base, {recursive: true, mode: 0o700});
-    process.env.KANA_MODEL_DIR ||= path.join(this.root, '.local/models');
+    configureModels(this.root);
     applyNativeRuntime(this.root);
     this.config = await initialize(this.base);
     await checkLibrary(this.config.root);
