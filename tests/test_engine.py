@@ -283,6 +283,13 @@ def test_hold_extends_visible_group_only_and_respects_lead_in_and_video_end(proj
     assert [c["visibleEndUs"] for c in held["cues"]] == [5_080_000, 5_080_000, 10_000_000]
     for old, new in zip(original["cues"], held["cues"], strict=True):
         assert dict(old, visibleEndUs=new["visibleEndUs"]) == new
+    delayed, delayed_ass, _ = build_layout(path, vocal_starts=starts, hold_ms=600, fill_lead_ms=-150)
+    for cue, shifted, delay in zip(held["cues"], delayed["cues"], [15, 8, 15], strict=True):
+        assert cue["visibleEndUs"] == shifted["visibleEndUs"]
+        for old, new in zip(cue["runs"], shifted["runs"], strict=True):
+            assert new["fillCs"] == [v + delay for v in old["fillCs"]]
+    assert "0:00:05.00,0:00:05.08" not in delayed_ass
+    assert "0:00:09.95,0:00:10.00" in delayed_ass
     assert "0:00:05.00,0:00:05.08" in script
     assert "0:00:09.80,0:00:10.00" in script
     for invalid in (-1, 1501, True, .5, "100"):
@@ -329,13 +336,21 @@ def test_fill_lead_shifts_only_the_sweep_and_preserves_mora_pauses(project, tmp_
     runs = [run for run in layout["cues"][0]["runs"] if run["kind"] == "body"]
     assert [r["fillCs"] for r in runs[:2]] == [[95, 135], [135, 155]]
     assert runs[2]["fillCs"][0] == 245
+    delayed, _, _ = build_layout(path, vocal_starts=starts, fill_words={"line-demo": words},
+                                  hold_ms=600, fill_lead_ms=-100)
+    bodies = [r for r in delayed["cues"][0]["runs"] if r["kind"] == "body"]
+    assert bodies[0]["fillCs"] == [110, 150]
+    assert bodies[2]["fillCs"][0] == 260
     curves = [[[100, 110, 1], [120, 140, 2]]] + [[] for _ in runs[1:]]
     layout, script, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=100, fill_moras={"line-demo": curves})
     assert layout["cues"][0]["runs"][0]["fillCurve"] == [[90, 100, 1], [110, 130, 2]]
+    delayed, _, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=-100, hold_ms=600,
+                                  fill_moras={"line-demo": curves})
+    assert delayed["cues"][0]["runs"][0]["fillCurve"] == [[110, 120, 1], [130, 150, 2]]
     assert curves[0][0] == [100, 110, 1]
     assert r"\t(200,400," in script
     off, _, _ = build_layout(path, vocal_starts=starts, fill_lead_ms=100, karaoke=False)
     assert all("fillCs" not in run for run in off["cues"][0]["runs"])
-    for invalid in (-10, 205, 5, 20.5, "100", True):
+    for invalid in (-210, -15, 205, 5, 20.5, "100", True):
         with pytest.raises(ValueError, match="Fill lead"):
             build_layout(path, fill_lead_ms=invalid)

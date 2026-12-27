@@ -48,7 +48,7 @@ node apps/desktop/cli/seiko.mjs review preview --project PROJECT_ID --at-ms 1750
 |---|---|
 | 在窗口内看大一点 | 「大屏预览」或 T。播放器聚焦时 F 进入全屏，Esc 逐层退出。预览大小、循环、试听音轨和音量仅在窗口内生效。保留成片画幅。 |
 | 提前显示、延迟收起 | `leadInMs` 和 `holdMs` 各为 0–1500 的整数，默认 300 和 600。下一组出现时立即切换。仅影响预览、ASS、MP4。 |
-| 让高亮提前或恢复同步 | `fillLeadMs` 为 0–200 毫秒，步长 10 毫秒。新稿默认 100，旧稿默认 0。设为 0 跟随原始演唱时间。可单独提交 `{"fillLeadMs":100}`，无需重新对齐。 |
+| 调整高亮时机 | `fillLeadMs` 为 -200 到 200 毫秒，步长 10 毫秒。负值延后，正值提前，0 同步。新稿默认同步，已保存值保留。高亮抢拍可试 `{"fillLeadMs":-100}`，无需重新对齐。 |
 | 双句、注音、变色、倒计时 | `layout` 取 pair 或 single，`mode` 取 ruby 或 parentheses。`karaoke` 控制变色，`countdown` 只控制开场。 |
 | 精细音拍和词级变色切换 | 在 `review_settings` 将 `moraEnabled` 设为 true 或 false。仅在开启 `karaoke` 且该行已有有效音拍时使用。关闭后保留数据。 |
 | 罗马字、翻译或合唱 | `showRomaji`、`showTranslation`、`showChorus` 控制显示。翻译与合唱需有对应的逐句内容。 |
@@ -57,7 +57,7 @@ node apps/desktop/cli/seiko.mjs review preview --project PROJECT_ID --at-ms 1750
 
 ## 查询某一秒为什么有字幕
 
-调用 `review_preview`，传入 `{"project":"PROJECT_ID","atMs":175000}` 查询 2 分 55 秒。`visible` 中 upcoming 表示提前或同组预显，singing 表示落在稿件的演唱区间，finished 表示唱完后仍在同组显示或停留。另看 `countdown` 判断开场提示。`fillSource` 为 mora 时使用精细音拍，words 时使用对齐词时间并估算词内进度，estimated 时按读音长度估算，off 表示关闭变色。每句的 `fillLeadMs` 给出受本组出现时间限制后的实际提前量，关闭变色时为 0。高亮提前时可能在 upcoming 阶段开始。此查询只计算已保存的时间轴，不播放、不听音。若间奏被标为 singing，应核对起止时间和原声。
+调用 `review_preview`，传入 `{"project":"PROJECT_ID","atMs":175000}` 查询 2 分 55 秒。`visible` 中 upcoming 表示提前或同组预显，singing 表示落在稿件的演唱区间，finished 表示唱完后仍在同组显示或停留。另看 `countdown` 判断开场提示。`fillSource` 为 mora 时使用精细音拍，words 时使用对齐词时间并估算词内进度，estimated 时按读音长度估算，off 表示关闭变色。每句的 `fillLeadMs` 给出受本组可见时间限制后的实际偏移，关闭变色时为 0。提前时可能在 upcoming 阶段开始高亮，延后时可能在 finished 阶段完成高亮。此查询只计算已保存的时间轴，不播放、不听音。若间奏被标为 singing，应核对起止时间和原声。
 
 ## 生成、逐句修改与导出
 

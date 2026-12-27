@@ -15,7 +15,11 @@ export function countdownEligible(lines: {startUs?: number | null; endUs?: numbe
 export function pairsWithNext(lines: {pairWithNext?: boolean; paragraphBreakBefore?: boolean; startUs?: number | null; endUs?: number | null}[], index: number, layout: 'single' | 'pair'): boolean;
 export function pairGroups(lines: {pairWithNext?: boolean; paragraphBreakBefore?: boolean; startUs?: number | null; endUs?: number | null}[], layout: 'single' | 'pair'): number[][];
 export function groupAppearUs(lines: {startUs:number|null;endUs:number|null}[], ranges: {startUs:number|null}[], group:number[], countdownEnabled:boolean):number|null;
-export function effectiveFillLeadMs(startUs:number|null,appearUs:number|null,setting?:number):number;
+export type SubtitleWindow = {indexes:number[]; appearUs:number; untilUs:number};
+type TimedLine = {startUs:number|null; endUs:number|null; paragraphBreakBefore?:boolean; pairWithNext?:boolean};
+export function effectiveFillLeadMs(line:TimedLine, window:SubtitleWindow|undefined, setting?:number):number;
+export function subtitleWindows(lines:TimedLine[], ranges:TimedLine[], layout:'single'|'pair', countdownEnabled?:boolean,
+  options?:{holdMs?:number; durationUs?:number}):SubtitleWindow[];
 export function visibleIndexes(
   lines: {startUs: number | null; endUs: number | null; paragraphBreakBefore?: boolean; pairWithNext?: boolean}[],
   ranges: {startUs: number | null; endUs: number | null}[],

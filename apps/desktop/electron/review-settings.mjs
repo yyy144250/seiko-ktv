@@ -1,7 +1,7 @@
 /** CLI and MCP share the same field definitions and patch validation. */
 import {FONT_SIZE, linkedRubySize, FRAME_PRESETS, normalizeStyle, outputFrame} from '../shared/style.mjs';
 import {DEFAULT_LEAD_IN_MS, DEFAULT_HOLD_MS, DEFAULT_FILL_LEAD_MS, displayRanges} from '../shared/timing.mjs';
-import {countdownState, effectiveFillLeadMs, groupAppearUs, visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownState, effectiveFillLeadMs, subtitleWindows} from '../shared/karaoke.mjs';
 import {fillPlan} from '../shared/karaoke-fill.mjs';
 import {validateReview} from './review.mjs';
 
@@ -14,7 +14,7 @@ const frameSize = {...integer('自定义画幅的偶数像素值',480,3840), mul
 
 export const settingsSchema = fields({
   leadInMs: {...integer('提前显示的毫秒数，受上一句结束时间限制，不移动填色起点',0,1500), default:DEFAULT_LEAD_IN_MS},
-  fillLeadMs: {...integer('渐进变色提前量，单位毫秒。仅平移高亮，最早从本组出现时开始。旧稿缺省为 0',0,200),multipleOf:10,default:DEFAULT_FILL_LEAD_MS},
+  fillLeadMs: {...integer('变色时机，单位毫秒。负值延后，正值提前，0 同步。只平移高亮，受本组可见时段限制',-200,200),multipleOf:10,default:DEFAULT_FILL_LEAD_MS},
   holdMs: {...integer('整组唱完后最多停留的毫秒数，下一组出现即切换，0 表示立即收起',0,1500), default:DEFAULT_HOLD_MS},
   layout: choice('左右双句或单句居中。双句仍尊重段落、间奏和 pairWithNext', ['pair','single']),
   mode: choice('汉字上方注音或括号注音', ['ruby','parentheses']),
@@ -38,7 +38,7 @@ export const settingsSchema = fields({
   }),
 });
 
-export const previewGuide = '大屏预览（T）、全屏（聚焦播放器后按 F）、循环、试听音轨和音量只在窗口内生效。不要用画幅模拟大屏。字幕提前、变色提前和停留影响预览、ASS 和 MP4，SRT 保留演唱时间。';
+export const previewGuide = '大屏预览（T）、全屏（聚焦播放器后按 F）、循环、试听音轨和音量只在窗口内生效。不要用画幅模拟大屏。字幕提前、变色时机和停留影响预览、ASS 和 MP4，SRT 保留演唱时间。';
 
 function validatePatch(value, schema, name='patch') {
   if (schema.type==='object') {
@@ -91,15 +91,15 @@ export function previewAt(review, durationUs, atMs) {
   const {lines,layout,countdown,leadInMs,holdMs}=review;
   const position=atMs*1000;
   const ranges=displayRanges(lines,leadInMs);
-  const shown=visibleIndexes(lines,ranges,position,layout,countdown,{holdMs,durationUs});
-  const appear=shown.length ? groupAppearUs(lines,ranges,shown,countdown) : null;
+  const shown=subtitleWindows(lines,ranges,layout,countdown,{holdMs,durationUs})
+    .find(w=>position>=w.appearUs && position<w.untilUs);
   return {generationId:review.generationId,revision:review.revision,atMs,
     countdown:countdownState(lines,position,countdown,layout),
-    visible:shown.map(i=>{
+    visible:(shown?.indexes??[]).map(i=>{
       const {id,surface,startUs,endUs,readings}=lines[i];
       const phase=startUs==null||endUs==null?'untimed':position<startUs?'upcoming':position<endUs?'singing':'finished';
       const fillSource = review.karaoke===false ? 'off' : fillPlan(lines[i],review.moraEnabled!==false).source;
-      const fillLeadMs = fillSource==='off' ? 0 : effectiveFillLeadMs(startUs,appear,review.fillLeadMs);
+      const fillLeadMs = fillSource==='off' ? 0 : effectiveFillLeadMs(lines[i],shown,review.fillLeadMs);
       return {line:i+1,id,surface,readings,startUs,endUs,phase,fillSource,fillLeadMs};
     })};
 }

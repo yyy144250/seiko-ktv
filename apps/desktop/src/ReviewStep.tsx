@@ -15,7 +15,7 @@ import {PreviewPlayer} from './PreviewPlayer';
 import {applyReadingChoice,canBatchAdopt,readingStatus,type ReadingChoice} from '../shared/reading-edits.mjs';
 import type {GeneratedLine,LayoutPreview,Review,ReviewLine,ReviewMedia,TimingProposal,ReadingReport,ReadingSummary,MoraReport} from './types';
 import {DEFAULT_FILL_LEAD_MS,displayRanges,fillLeadMs,holdMs,leadInMs} from '../shared/timing.mjs';
-import {countdownEligible,countdownOn,countdownState,effectiveFillLeadMs,groupAppearUs,karaokeOn,pairGroups,pairsWithNext,stageLayout,visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownEligible,countdownOn,countdownState,effectiveFillLeadMs,karaokeOn,pairsWithNext,stageLayout,subtitleWindows,type SubtitleWindow} from '../shared/karaoke.mjs';
 import {applyTimingProposal,editLine,fixedTime} from '../shared/review-anchors.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
 import {curveProgress,fillPlan,fillProgress,validMora} from '../shared/karaoke-fill.mjs';
@@ -24,12 +24,17 @@ import {lineRomaji} from '../shared/romaji.mjs';
 import {issueLabel} from '../shared/lyric-compare.mjs';
 import {WaveformTimeline} from './WaveformTimeline';
 
+function fillTimingLabel(ms:number) {
+  if(!ms)return '同步变色';
+  return (ms<0?'延后 ':'提前 ')+Math.abs(ms)+' 毫秒';
+}
+
 /** 导出页用的画面样式摘要。 */
 function styleSummary(review:Review) {
   return [
     stageLayout(review)==='pair'?'左右双句':'单句居中',
     review.mode==='ruby'?'汉字上方平假名':'括号平假名',
-    karaokeOn(review)?(review.fillLeadMs?`变色提前 ${review.fillLeadMs} 毫秒`:'同步变色'):'不变色',
+    karaokeOn(review)?'变色时机 · '+fillTimingLabel(fillLeadMs(review.fillLeadMs)):'不变色',
     countdownOn(review)?'倒计时圆点':'无倒计时',
     leadInMs(review.leadInMs)===0?'字幕不提前':`字幕提前 ${leadInMs(review.leadInMs)/1000} 秒`,
     holdMs(review.holdMs)===0?'唱完即收':`唱完停留 ${holdMs(review.holdMs)/1000} 秒`,
@@ -97,8 +102,8 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
       <label className="stage-field">字幕提前<select id="subtitle-lead-in" disabled={disabled} value={lead} onChange={e=>onChange({...review,leadInMs:Number(e.target.value)})}>
         {delayOptions([0,100,200,300,400,500,800,1000,1500],lead).map(ms=><option key={ms} value={ms}>{ms===0?'不提前':`提前 ${ms/1000} 秒`}{ms===300?'（默认）':''}</option>)}
       </select></label>
-      <label className="stage-field">变色提前量<select id="fill-lead" disabled={disabled||!karaokeOn(review)} value={fill} onChange={e=>onChange({...review,fillLeadMs:Number(e.target.value)})}>
-        {delayOptions([0,50,100,150,200],fill).map(ms=><option key={ms} value={ms}>{ms===0?'同步变色（0 毫秒）':ms+' 毫秒'+(ms===DEFAULT_FILL_LEAD_MS?'（默认）':'')}</option>)}
+      <label className="stage-field">变色时机<select id="fill-lead" disabled={disabled||!karaokeOn(review)} value={fill} onChange={e=>onChange({...review,fillLeadMs:Number(e.target.value)})}>
+        {delayOptions([-200,-150,-100,-50,0,50,100,150,200],fill).map(ms=><option key={ms} value={ms}>{fillTimingLabel(ms)}{ms===DEFAULT_FILL_LEAD_MS?'（默认）':''}</option>)}
       </select></label>
       <label className="stage-field">唱完停留<select id="subtitle-hold" disabled={disabled} value={hold} onChange={e=>onChange({...review,holdMs:Number(e.target.value)})}>
         {delayOptions([0,200,400,600,800,1000,1200,1500],hold).map(ms=><option key={ms} value={ms}>{ms===0?'不延长':ms/1000+' 秒'+(ms===600?'（默认）':'')}</option>)}
@@ -107,7 +112,7 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
         <option value="original">原声</option>{media?.instrumental&&<option value="instrumental">伴奏</option>}{media?.vocals&&<option value="vocals">人声</option>}
       </select></label>
     </div>
-    <p className="help">字幕提前决定文字何时出现。变色提前量只移动高亮，不改演唱时间，最早从这组字幕出现时开始。下一组出现时结束停留。</p>
+    <p className="help">高亮抢拍时选「延后」，跟不上歌声时选「提前」。只调整变色，不改字幕出现时间和演唱时间。</p>
     <div className="stage-listen"><label htmlFor="preview-volume">音量</label><input id="preview-volume" type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>onVolume(Number(e.target.value))}/><button type="button" onClick={()=>onMuted(!muted)}>{muted?'开启声音':'静音'}</button><span>{position.toFixed(2)} 秒</span></div>
     <div className="stage-grid">
       <label className="stage-field">正文字号 · {style.fontSizePx} px{style.fontSizePx<FONT_SIZE.min?'（旧稿）':''}
@@ -187,7 +192,7 @@ function LayoutOverlay({layout,position,review}:{layout:LayoutPreview;position:n
  * 视频上的字幕层。按 pair layout 决定左右两句或单句；倒计时圆点单独一行，
  * 出现时对应歌词已经显示。
  */
-function StagePreview({review,lines,ranges,video,engineLayout,sizeBasis,durationUs}:{video:React.RefObject<HTMLVideoElement|null>;durationUs:number;sizeBasis:number;review:Review;lines:ReviewLine[];ranges:{startUs:number|null;endUs:number|null}[];engineLayout?:LayoutPreview|null}) {
+function StagePreview({review,windows,video,engineLayout,sizeBasis}:{video:React.RefObject<HTMLVideoElement|null>;sizeBasis:number;review:Review;windows:SubtitleWindow[];engineLayout?:LayoutPreview|null}) {
   // 逐帧刷新字幕层，避免让整个编辑器和波形跟着每帧重绘。
   const [position,setPosition]=useState(0);
   useEffect(()=>{
@@ -208,12 +213,11 @@ function StagePreview({review,lines,ranges,video,engineLayout,sizeBasis,duration
   const layout=stageLayout(review), now=position*1e6;
   const countdown=countdownOn(review);
   if(engineLayout)return <LayoutOverlay layout={engineLayout} position={position} review={review}/>;
-  const shown=visibleIndexes(lines,ranges,now,layout,countdown,{holdMs:review.holdMs,durationUs});
+  const active=windows.find(w=>now>=w.appearUs&&now<w.untilUs);
+  if(!active)return null;
+  const lines=review.lines, group=active.indexes;
   const dots=countdownState(lines,now,countdown,layout);
-  if(!shown.length&&!dots)return null;
-  const group=pairGroups(lines,layout).find(item=>item.some(index=>shown.includes(index)))||shown;
-  const appear=groupAppearUs(lines,ranges,group,countdown);
-  const fillPosition=(line:ReviewLine)=>position+effectiveFillLeadMs(line.startUs,appear,review.fillLeadMs)/1000;
+  const fillPosition=(line:ReviewLine)=>position+effectiveFillLeadMs(line,active,review.fillLeadMs)/1000;
   const reserveDots=!!dots||(countdown&&countdownEligible(lines,group[0]));
   const paired=group.length===2;
   const left=paired?lines[group[0]]:undefined;
@@ -317,7 +321,9 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   const line=review.lines[index],issues=timeIssues(review,duration);
   const warnings=useMemo(()=>new Map(generated?.map(l=>[l.id,(l.timing?.issues||[]).filter(code=>code!=='alignment-needs-review').map(issueLabel).join(' · ')])),[generated]);
   const audible=listen==='original'?undefined:media?.[listen];
-  const ranges=displayRanges(review.lines,review.leadInMs);
+  const ranges=useMemo(()=>displayRanges(review.lines,review.leadInMs),[review.lines,review.leadInMs]);
+  const windows=useMemo(()=>subtitleWindows(review.lines,ranges,stageLayout(review),countdownOn(review),
+    {holdMs:review.holdMs,durationUs:duration}),[review,ranges,duration]);
   async function proposeTimes(first:string,last:string) {
     setEditError(''); setProposal(null);
     const value=await onRefine(first,last);
@@ -444,6 +450,8 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   });
   const fillSource=useMemo(()=>line&&fillPlan(line,review.moraEnabled!==false).source,[line,review.moraEnabled]);
   if(!line)return <section className="editor-panel"><h1>歌词已全部删除</h1><p>可以撤销恢复内容，或保存这份空白校对草稿。</p><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button><button disabled={!redo.length||busy} onClick={redoEdit}>重做</button><button disabled={!dirty||busy} onClick={onSave}>保存校对</button></section>;
+  const timingWindow=windows.find(w=>w.indexes.includes(index));
+  const actualFill=effectiveFillLeadMs(line,timingWindow,review.fillLeadMs);
   const page=outputFrame(review.style, videoWidth, videoHeight);
   return <>
     <section className="page-heading"><div><p className="eyebrow">STEP 04 · REVIEW</p><h1>逐句校对</h1><p>播放 MV，检查歌词、时间和平假名。修改会单独保存，保留原始生成结果。</p></div><button disabled={busy||!dirty} onClick={onSave}>{dirty?'保存校对':'校对已保存'}</button></section>
@@ -458,7 +466,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
               onPause={()=>audio.current?.pause()} onSeeked={()=>{sync();if(video.current)setPosition(video.current.currentTime);if(video.current&&!video.current.paused)playAudio();}} onSeeking={()=>{audio.current?.pause();sync();}} onVolumeChange={()=>{const v=video.current;if(!v)return;setVolume(v.volume);if(listen==='original')setMuted(v.muted);else if(!v.muted)v.muted=true;}} onRateChange={()=>{if(audio.current&&video.current)audio.current.playbackRate=video.current.playbackRate;}}
               onTimeUpdate={()=>{const v=video.current;if(!v)return;setPosition(v.currentTime);sync();if(loop&&ranges[index].startUs!==null&&line.endUs!==null&&v.currentTime>=line.endUs/1e6)seek(ranges[index].startUs!/1e6);}}/>
             {(!frameReady||buffering)&&!playError&&<div className="video-loading" role="status">{frameReady?'正在缓冲画面…':'正在加载视频画面…'}</div>}
-            <StagePreview durationUs={duration} sizeBasis={page.width===videoWidth&&page.height===videoHeight?1080:1080*page.height/Math.min(page.width,page.height)} review={review} lines={review.lines} ranges={ranges} video={video} engineLayout={engineLayout}/>
+            <StagePreview windows={windows} sizeBasis={page.width===videoWidth&&page.height===videoHeight?1080:1080*page.height/Math.min(page.width,page.height)} review={review} video={video} engineLayout={engineLayout}/>
           </PreviewPlayer>
           <audio ref={audio} src={audible} preload="metadata" onError={()=>setPlayError('生成音轨读取失败，请检查产物是否仍存在')}/>
           {playError&&<p role="alert" className="warning">{playError}</p>}
@@ -529,6 +537,8 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
         <div className="field-row"><h2>第 {index+1} 句</h2><div><button disabled={!index} onClick={()=>select(index-1)}>上一句</button><button disabled={index===review.lines.length-1} onClick={()=>select(index+1)}>下一句</button></div></div>
         {karaokeOn(review)&&line.startUs!==null&&line.endUs!==null&&<p className="help">
           {fillSource==='mora'?'精细音拍 · '+line.mora!.count+' 拍，'+line.mora!.stable+' 个稳定起点。':fillSource==='words'?'本句按对齐词时间变色，词内进度按文字位置估算。':'本句没有可匹配的词时间，按读音长度估算变色进度。'}
+          {timingWindow&&<>本句{fillTimingLabel(actualFill)}。{actualFill!==fillLeadMs(review.fillLeadMs)&&
+            (actualFill>fillLeadMs(review.fillLeadMs)?'句尾可用的停留时间不足，已缩短延后时间。':'受字幕出现时间限制，已缩短提前时间。')}</>}
         </p>}
         {stageLayout(review)==='pair'&&index<review.lines.length-1&&<div className="line-pair-choice"><span className="label">本句显示</span><div className="seg" role="group" aria-label="本句显示">
           <button type="button" className={pairsWithNext(review.lines,index,'pair')?'on':''} disabled={busy} aria-pressed={pairsWithNext(review.lines,index,'pair')} onClick={()=>onChange({...review,lines:review.lines.map((item,i)=>i===index?{...item,pairWithNext:true}:item)})}>与下一句左右排布</button>

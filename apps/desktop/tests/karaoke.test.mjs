@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {countdownState,effectiveFillLeadMs,groupAppearUs,karaokeOn,visibleIndexes} from '../shared/karaoke.mjs';
+import {countdownState,effectiveFillLeadMs,karaokeOn,subtitleWindows,visibleIndexes} from '../shared/karaoke.mjs';
 
 const lines=[
   {startUs:4_000_000,endUs:6_000_000},
@@ -68,12 +68,23 @@ test('hold keeps the whole pair until the next lead-in, without a blank frame or
 });
 
 test('fill advance is limited by group visibility, including a countdown and a paired line',()=>{
-  const appear=groupAppearUs(lines,ranges,[0,1],false);
-  assert.equal(effectiveFillLeadMs(lines[0].startUs,appear,100),0);
-  assert.equal(effectiveFillLeadMs(lines[1].startUs,appear,100),100);
-  assert.equal(effectiveFillLeadMs(lines[0].startUs,groupAppearUs(lines,ranges,[0,1],true),100),100);
-  assert.equal(effectiveFillLeadMs(1_000_000,954_000,150),50);
-  assert.equal(effectiveFillLeadMs(1_000_000,956_000,150),40);
-  assert.equal(effectiveFillLeadMs(1_000_000,100_000,0),0);
-  assert.equal(effectiveFillLeadMs(null,0,200),0);
+  const [pair]=subtitleWindows(lines,ranges,'pair');
+  assert.equal(effectiveFillLeadMs(lines[0],pair,100),0);
+  assert.equal(effectiveFillLeadMs(lines[1],pair,100),100);
+  assert.equal(effectiveFillLeadMs(lines[0],subtitleWindows(lines,ranges,'pair',true)[0],100),100);
+  assert.equal(effectiveFillLeadMs(lines[0],{...pair,appearUs:3_954_000},150),50);
+  assert.equal(effectiveFillLeadMs(lines[0],{...pair,appearUs:3_956_000},150),40);
+  assert.equal(effectiveFillLeadMs(lines[0],pair,0),0);
+  assert.equal(effectiveFillLeadMs({startUs:null,endUs:null},pair,200),0);
+});
+
+test('delayed fill respects the next group, paired display, hold and video end',()=>{
+  const display=ranges.map(r=>({...r,startUs:r.startUs-420000}));
+  const [pair,last]=subtitleWindows(lines,display,'pair',false,{durationUs:12_045_000});
+  assert.equal(effectiveFillLeadMs(lines[0],pair,-200),-200);
+  assert.equal(effectiveFillLeadMs(lines[1],pair,-200),-80);
+  assert.equal(effectiveFillLeadMs(lines[2],last,-200),-50);
+  const [solo]=subtitleWindows(lines,display,'single',false,{holdMs:0});
+  assert.equal(effectiveFillLeadMs(lines[0],solo,-100),0);
+  assert.equal(effectiveFillLeadMs(lines[0],undefined,-100),0);
 });

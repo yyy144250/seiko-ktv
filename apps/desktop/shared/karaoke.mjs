@@ -95,17 +95,20 @@ export function groupAppearUs(lines, ranges, group, countdownEnabled) {
 }
 
 /** 只平移变色曲线，按 ASS 厘秒精度限制在本组可见范围内。 */
-export function effectiveFillLeadMs(startUs, appearUs, setting) {
-  if (startUs == null || appearUs == null) return 0;
+export function effectiveFillLeadMs(line, window, setting) {
+  if (!window || line.startUs == null || line.endUs == null) return 0;
   const cs = us => Math.floor((us + 5000) / 10000);
-  return Math.min(fillLeadMs(setting), Math.max(0, cs(startUs) - cs(appearUs)) * 10);
+  const earliest = Math.max(0, cs(line.startUs) - cs(window.appearUs)) * 10;
+  const latest = Math.min(0, cs(line.endUs) - cs(window.untilUs)) * 10;
+  return Math.max(latest, Math.min(fillLeadMs(setting), earliest));
 }
 
 /**
- * 整组唱完后短暂停留，最晚在下一组出现或视频结束时收起。填色使用原来的演唱时间。
+ * 预览、逐句提示和 AI 查询共用同一组可见边界。
+ * 整组唱完后短暂停留，最晚在下一组出现或视频结束时收起。
  */
-export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabled = false, options = {}) {
-  const shown = [];
+export function subtitleWindows(lines, ranges, layout, countdownEnabled = false, options = {}) {
+  const windows = [];
   const holdUs = holdMs(options.holdMs) * 1000;
   const groups = pairGroups(lines, layout);
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
@@ -116,9 +119,14 @@ export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabl
     const next = groups[groupIndex + 1];
     const nextAppear = next ? groupAppearUs(lines, ranges, next, countdownEnabled) : null;
     const until = Math.min(last.endUs + holdUs, nextAppear ?? Infinity, options.durationUs ?? Infinity);
-    if (positionUs >= appear && positionUs < until) shown.push(...group);
+    windows.push({indexes:group, appearUs:appear, untilUs:until});
   }
-  return shown;
+  return windows;
+}
+
+export function visibleIndexes(lines, ranges, positionUs, layout, countdownEnabled = false, options = {}) {
+  return subtitleWindows(lines, ranges, layout, countdownEnabled, options)
+    .filter(w=>positionUs>=w.appearUs && positionUs<w.untilUs).flatMap(w=>w.indexes);
 }
 
 /**

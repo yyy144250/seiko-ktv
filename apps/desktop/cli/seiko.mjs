@@ -45,7 +45,7 @@ const HELP = `seiko 命令行
   mcp
 
 只改画面或音轨时先读 review settings，再带返回的 generationId 和 revision 提交局部设置。
-例如 --patch '{"fillLeadMs":100,"holdMs":800,"style":{"fontSizePx":60}}'。生成和校对时间使用微秒，提前及停留使用毫秒。
+例如 --patch '{"fillLeadMs":-100,"holdMs":800,"style":{"fontSizePx":60}}'。fillLeadMs 负值延后，正值提前，0 同步。生成和校对时间使用微秒，变色偏移、提前及停留使用毫秒。
 review preview 只计算该时刻的字幕，不播放或重新听写。大屏预览按 T，全屏按 F，均不影响导出。
 review apply 接收 review show 输出的 value.review，保留逐句 ID、词时间、已锁定和已确认内容。
 `;

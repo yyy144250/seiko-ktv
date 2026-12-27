@@ -20,7 +20,7 @@ generate 生成注音、时间和音轨。audio 取 separate、original 或 impo
 
 调用 review_settings 只传 project，读取 settings、generationId、revision、framePixels 和 availableAudio。改动时传同一个 project、刚读到的 generationId 和 revision，再传最小 patch。版本冲突时重新读取。修改后回读检查。CLI 可用 review settings --describe 查范围和可选值。
 
-想让黄色高亮提前 100 毫秒，只需提交 {"patch":{"fillLeadMs":100}} 并带上项目和版本字段。fillLeadMs 取 0 到 200 毫秒，步长 10 毫秒。新稿默认 100，旧稿缺省为 0。设为 0 可同步变色。只平移高亮，不改唱词时间、读音和音拍。提前量受整组字幕出现时间限制。
+如果黄色高亮抢拍，先检查现有的变色时机。设为 0 可与对齐结果同步。需要延后 100 毫秒时，提交 {"patch":{"fillLeadMs":-100}} 并带上项目和版本字段。fillLeadMs 取 -200 到 200 毫秒，步长 10 毫秒。负值延后，正值提前。新稿默认同步，旧稿保留原设置。只平移高亮，不改演唱时间、读音和音拍。仅某一句偏早时，先复核该句的对齐结果。
 
 想提前看到白色歌词用 leadInMs，想唱完多留一会用 holdMs。两者取 0 到 1500 毫秒，默认分别为 300 和 600。下一组出现时结束停留。karaoke 控制渐进变色，moraEnabled 控制是否使用已有精细音拍。countdown 只控制开场圆点。
 
@@ -28,7 +28,7 @@ layout 取 pair 或 single。mode 取 ruby 或 parentheses。showRomaji、showTr
 
 ## 查某一秒的字幕
 
-调用 review_preview 查询已保存的时间轴。atMs 是视频起点算起的毫秒数，2 分 55 秒填 175000。visible 中 phase 表示实际演唱区间，upcoming 是预显，singing 是演唱中，finished 是唱完后仍可见。fillSource 取 mora、words、estimated 或 off，分别表示音拍、词时间、估算或关闭。每句的 fillLeadMs 是实际可提前的毫秒数。此查询不会播放或分析声音。
+调用 review_preview 查询已保存的时间轴。atMs 是视频起点算起的毫秒数，2 分 55 秒填 175000。visible 中 phase 表示实际演唱区间，upcoming 是预显，singing 是演唱中，finished 是唱完后仍可见。fillSource 取 mora、words、estimated 或 off，分别表示音拍、词时间、估算或关闭。每句的 fillLeadMs 是实际生效的偏移。提前受本组出现时间限制，延后受唱完停留、下一组出现和视频结束时间限制。此查询不会播放或分析声音。
 
 ## 校对读音和时间
 

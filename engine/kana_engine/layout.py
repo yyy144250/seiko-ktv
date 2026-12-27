@@ -202,7 +202,7 @@ def place_rows(rows, sizes, style, gap, x_for_row, y, windows, visible_start, vi
     - y：本块顶部 y。
     - windows：`estimated_windows` 迭代器，或 `None`（静态字幕）。
     - visible_start / visible_end / line_end：均为 ASS 厘秒。visible_* 是
-      含 lead-in / 成对显示的可见窗口；line_end 是本句 Cue 量化后的结束。
+      含 lead-in / 成对显示的可见窗口；line_end 是切换到整句已唱色的时刻，包含变色延后量。
     输出：`(runs, script)`。runs 写入 layout.json；script 为 ASS 事件文本。
     卡拉 OK 时 run 可带 `fillCs: [onset, finish]`（厘秒）。
     失败：无。测量失败已在更早阶段抛出。
@@ -334,7 +334,7 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
     - vocal_starts：可选，`lineId -> 开唱微秒`。传入后用开唱时间计算倒计时，
       不传则用 Cue 的 `startUs`，字幕静态显示。
     - karaoke：传入开唱时间时是否渐进填色，关闭后仍按开唱时间倒计时。
-    - fill_lead_ms：整体提前变色，受本组出现时间限制，保留音拍长度和停顿。
+    - fill_lead_ms：正值提前变色，负值延后，受本组可见窗口限制，保留音拍长度和停顿。
     - hold_ms：整组唱完后额外显示的毫秒数，不改变演唱和填色时间。
     - fill_words：可选，`lineId -> [{text,startUs,endUs}]`。能映射到排版组时
       用声学词时间填色，否则按读音长度估算。
@@ -347,8 +347,8 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
     失败：校验失败、字体不是捆绑的 Noto Sans CJK JP、布局模式非法、
     单组过宽、超过 `maxLines`、超出安全区、成对窗口为空时抛 `EngineError`。
     """
-    if type(fill_lead_ms) is not int or not 0 <= fill_lead_ms <= 200 or fill_lead_ms % 10:
-        raise ValueError("Fill lead must be 0 to 200 ms in 10 ms steps")
+    if type(fill_lead_ms) is not int or not -200 <= fill_lead_ms <= 200 or fill_lead_ms % 10:
+        raise ValueError("Fill lead must be -200 to 200 ms in 10 ms steps")
     if type(hold_ms) is not int or not 0 <= hold_ms <= 1500:
         raise ValueError("Subtitle hold must be an integer from 0 to 1500 ms")
     project_path = Path(project_path)
@@ -507,7 +507,9 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
                     mapped = fill_windows_from_words(vocal, end, group_texts, (fill_words or {}).get(cue["lineId"]))
                     windows = iter(mapped) if mapped else estimated_windows(vocal, end, lyric_groups)
                     # Shift only after matching acoustic timestamps. The saved timings stay unchanged.
-                    advance = min(fill_lead_ms // 10, max(0, vocal - visible_start))
+                    earliest = max(0, vocal - visible_start)
+                    latest = min(0, end - visible_end)
+                    advance = max(latest, min(fill_lead_ms // 10, earliest))
                     if advance:
                         windows = ((a - advance, b - advance) for a, b in windows)
             if item["side"] == "center":
@@ -518,7 +520,10 @@ def build_layout(project_path, *, vocal_starts=None, fill_words=None, fill_moras
             curves = (fill_moras or {}).get(cue["lineId"]) if windows else None
             if curves and advance:
                 curves = [[[a - advance, b - advance, w] for a, b, w in curve] for curve in curves]
-            runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows, visible_start, visible_end, end, iter(curves) if curves else None)
+            # 延后变色时，等最后一个字扫完再切换到停留期间的纯高亮层。
+            fill_end = end - min(0, advance)
+            runs, chunk = place_rows(item["rows"], item["sizes"], s, gap, x_for_row, item["y"], windows,
+                                     visible_start, visible_end, fill_end, iter(curves) if curves else None)
             script += chunk
             extra = (overlays or {}).get(cue["lineId"]) or {}
             overlay_y = item["y"] + item["total_h"] + max(8, s["rubySizePx"] * 0.35)

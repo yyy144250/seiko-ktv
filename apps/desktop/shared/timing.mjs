@@ -6,12 +6,12 @@
 /** 默认字幕提前量：300 毫秒。 */
 export const DEFAULT_LEAD_IN_MS = 300;
 export const DEFAULT_HOLD_MS = 600;
-export const DEFAULT_FILL_LEAD_MS = 100;
+export const DEFAULT_FILL_LEAD_MS = 0;
 
-// 新校对稿显式写入默认值。旧稿没有这个字段，保留原来的同步变色。
-export function fillLeadMs(value = 0) {
-  if (!Number.isInteger(value) || value < 0 || value > 200 || value % 10)
-    throw new Error('变色提前量须为 0–200 毫秒，步长 10 毫秒');
+// 保留旧稿正值的含义。负值延后，0 跟随原始对齐结果。
+export function fillLeadMs(value = DEFAULT_FILL_LEAD_MS) {
+  if (!Number.isInteger(value) || value < -200 || value > 200 || value % 10)
+    throw new Error('变色时机须在 -200 到 200 毫秒之间，步长 10 毫秒');
   return value;
 }
 
