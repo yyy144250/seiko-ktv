@@ -143,7 +143,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
     }).catch(() => { if (current) setDigest(''); });
     return () => { current = false; };
   }, [text]);
-  const stale = generation && (generation.videoId !== video?.id || generation.textDigest !== digest);
+  const stale = generation && (generation.timingChanged || generation.videoId !== video?.id || generation.textDigest !== digest);
   const canCheck = desktop && !busy && !dirty && lineCount > 0 && Boolean(video?.metadata?.audioCodec)
     && (options.audio !== 'imported' || Boolean(importedInstrumental));
   const [check, setCheck] = useState<GenerationPreflight | null>(null);
@@ -184,8 +184,20 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
               ? '先生成词典注音，再用本机已安装的模型复听差异。对比原声、可用的人声和静音后的评分，证据充分才自动修正。'
               : '本次只生成词典注音。手动标记演唱时间并保存后，可在校对页按音频核对。'}
           </p></div>
-          {check?.useImportedTiming ? <><p className="help">保留导入时间轴。已安装所选模型时自动核对读音，缺少模型时保留词典注音。</p>
-            <select aria-label="注音核对模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select></> : <>
+          {check?.useImportedTiming ? <>
+            {check.canLocateVocals && <>
+              <label className="label" htmlFor="imported-timing">导入时间轴</label>
+              <select id="imported-timing" value={options.align && options.vocalLocation?'locate':check.canRefineLrc && options.align?'local':'keep'}
+                onChange={e=>onOptions({...options,align:e.target.value!=='keep',vocalLocation:e.target.value==='locate'})}>
+                <option value="keep">沿用原时间</option>
+                {check.canRefineLrc && <option value="local">按音频校准 LRC 句首句尾</option>}
+                <option value="locate">全曲人声定位 · 逐句校准</option>
+              </select>
+            </>}
+            <p className="help">{check.canLocateVocals && options.align && options.vocalLocation
+              ? '先听完整首歌，再按歌词顺序寻找开唱位置，可跨出原句时间。已有逐词时间和证据不足的句子保留原时间。已确认的旧稿可在逐句校对中预览并选用新时间。'
+              : check.canRefineLrc && options.align ? '只在各句时间范围内校准，保留已有的逐词时间。' : '保留导入时间轴。'}仅使用已安装的模型，缺少时保留原时间和词典注音。</p>
+            <select aria-label="定位与注音核对模型" value={options.model} onChange={e=>onOptions({...options,model:e.target.value})}>{ASR_MODELS.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}</select></> : <>
             <label className="checkbox"><input type="checkbox" checked={options.align} onChange={e=>onOptions({...options, align:e.target.checked})}/>生成演唱时间候选</label>
             {options.align ? <>
               <label className="label" htmlFor="alignment-mode">对齐方式</label>
@@ -205,8 +217,15 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
             checked={!!options.moraAlignment && !!(options.align||check?.useImportedTiming)}
             disabled={!options.align&&!check?.useImportedTiming}
             onChange={e=>onOptions({...options,moraAlignment:e.target.checked})}/>精细音拍对齐</label>
+          {options.moraAlignment&&(options.align||check?.useImportedTiming)&&
+            <select aria-label="音拍模式" value={options.moraMode??'guarded'} onChange={e=>onOptions({...options,moraMode:e.target.value==='direct'?'direct':'guarded'})}>
+              <option value="guarded">稳健音拍（默认）</option>
+              <option value="direct">直接用 SOFA</option>
+            </select>}
           <p className="help">{options.align||check?.useImportedTiming
-            ? '按日语发音控制变色速度。SOFA 优先分析分离人声，无人声轨时使用原声。不稳定的音拍沿用原节奏。'
+            ? (options.moraAlignment&&options.moraMode==='direct'
+              ? '直接按 SOFA 测得的音拍变色，可能受长音或伴奏干扰。整句无法对齐时优先用词时间，再按读音估算。'
+              : 'SOFA 优先分析分离人声，无人声轨时使用原声。稳健模式下不稳定的音拍沿用原节奏。')
             : '手动校时后，可在逐句校对中单独计算音拍。'}</p>
           <div className="review-controls"><button type="button" disabled={!desktop||busy} onClick={onImportInstrumental}>导入自备伴奏</button>{importedInstrumental&&<span className="help">已导入：{importedInstrumental.name}</span>}</div>
           {options.audio==='imported'&&!importedInstrumental&&<p className="warning">请先导入与这支 MV 等长的伴奏。时长不一致时会拒绝，不会自动拉伸。</p>}
@@ -215,7 +234,12 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
             {checkError ? <p className="warning">{checkError}</p> : !check ? <p className="help">正在检查所选项需要的模型…</p>
               : check.required.length ? check.required.map(item => <p className="help" key={item.id}>
                 {item.name} · {check.missing.some(m=>m.id===item.id) ? '缺少模型' : item.id===SEPARATOR_MODEL && check.reuseStems ? '已校验可复用的伴奏和人声' : '已安装'}
-              </p>) : <p className="help">当前选项无需安装分离或对齐模型。</p>}
+              </p>) : !check.locationModel && <p className="help">当前选项无需安装分离或对齐模型。</p>}
+            {check?.locationModel && <p className={check.locationModel.installed?'help':'warning'}>
+              {check.locationModel.name} · {check.locationModel.installed?'已安装，可进行全曲人声定位':'未安装，继续生成会跳过全曲定位，保留原时间。'}
+            </p>}
+            {check?.locationModel?.installed===false && !check.missing.length &&
+              <button type="button" onClick={onModels}>前往模型设置</button>}
             {(checkError || check?.missing.length) ? <div className="review-controls">
               {!!check?.missing.length && <p className="help">开始生成时可一次下载所缺模型，完成后自动继续。</p>}
               <button type="button" onClick={onModels}>前往模型设置</button>
@@ -233,7 +257,7 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
       <aside className="review-panel"><span className="mini-label">任务与结果</span><h2>{generation ? phaseStatus[generation.status] || generation.status : '准备好后开始生成'}</h2>
         {generation ? <>
           {generation.status==='interrupted' && <p className="warning">上次生成意外中断。检查素材和模型后，点击「重新生成候选」重试。已有伴奏和人声通过校验后会自动复用。</p>}
-          {stale && <p className="warning">当前素材或歌词与这份结果不一致。以下显示历史候选，请为当前输入重新生成。</p>}
+          {stale && <p className="warning">当前素材、歌词或导入时间轴与这份结果不一致。以下显示历史候选，请为当前输入重新生成。</p>}
           <ol className="phase-list">{generation.phases.map(p=><li key={p.id}><strong>{p.label}</strong><span className={'badge phase-'+p.status}>{phaseStatus[p.status] || p.status}</span>{p.message && <p>{p.message}</p>}</li>)}</ol>
           {generation.error && generation.status!=='interrupted' && <p className="warning">{generation.error}</p>}
           {generation.artifacts.length > 0 && <p className="help">已保存：{generation.artifacts.map(a=>a.name==='instrumental.wav'?'伴奏':'人声').join('、')}</p>}
@@ -246,13 +270,13 @@ export function ProcessingStep({video, text, lineCount, dirty, busy, desktop, op
     {generation && <section className="editor-panel generated-results"><h2>生成结果 · {generation.lines.length} 行</h2><p className="help">保留重复段落与原始歌词。点击「进入逐句校对」可修改时间、正文和平假名。</p>
       <div className="generated-lines">{generation.lines.map((line,i)=><div className={'generated-line'+(line.paragraphBreakBefore?' paragraph-break':'')} key={line.id}>
         <span className="line-number">{i+1}</span>
-        <div className="generated-reading"><RubyLine line={line}/>
+        <div className="generated-reading"><RubyLine line={line}/>{line.translation && <p className="help">{line.translation}</p>}
           {line.readingChanges?.map(change=>{
             const applied=line.readings?.some(r=>r.start===change.start&&r.end===change.end&&r.reading===change.reading);
             return <div key={change.start}><small className={applied?'corrected':''}>{applied?'自动修正':change.retain?'保留原读音':'待试听'} · {change.word}　{change.before} → {change.reading}</small><ReadingEvidence change={change}/></div>;
           })}
         </div>
-        <div className="line-timing">{line.timing ? <><span>{line.timing.valid && line.timing.startUs!==null && line.timing.endUs!==null ? `${formatTime(line.timing.startUs)} – ${formatTime(line.timing.endUs)}` : '时间无效'}</span><small>{line.timing.valid ? '待校对' : '需重新对齐'}{line.timing.issues.includes('zero-duration-token') ? ' · 含零时长片段' : ''}</small></> : <span>尚无时间</span>}</div>
+        <div className="line-timing">{line.timing ? <><span>{line.timing.valid && line.timing.startUs!==null && line.timing.endUs!==null ? `${formatTime(line.timing.startUs)} – ${formatTime(line.timing.endUs)}` : '时间无效'}</span>{line.timing.location && <small>原 {formatTime(line.timing.location.original.startUs)} – {formatTime(line.timing.location.original.endUs)}</small>}<small>{line.timing.issues.includes('vocal-location-uncertain') ? '保留原时间 · 待试听' : line.timing.location ? '全曲定位 · 待试听' : line.timing.valid ? '待校对' : '需重新对齐'}{line.timing.issues.includes('zero-duration-token') ? ' · 含零时长片段' : ''}</small></> : <span>尚无时间</span>}</div>
       </div>)}</div></section>}
   </>;
 }

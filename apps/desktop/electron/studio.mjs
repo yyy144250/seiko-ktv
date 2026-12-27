@@ -21,12 +21,13 @@ import {createGenerationPreflight} from './generation-preflight.mjs';
 import {previousGenerationId} from './recovery.mjs';
 import {generateArtifacts, generationOptions, hashFile, publicGeneration} from './generation.mjs';
 import {initialize, checkLibrary, projectFolder, createSong, blank, readSong, saveSong, listSongs, listFolders, collectionOf} from './library.mjs';
+import {timingHint} from '../shared/timing.mjs';
 import {attachVideos, songTitle} from './projects.mjs';
 import {runPython} from './python-runner.mjs';
 import {protectedReview, publishReview, openReview, validateReview, requireExportable, reviewIssues} from './review.mjs';
 import {configureModels} from './model-store.mjs';
 import {applyNativeRuntime} from './runtime.mjs';
-import {parseSubtitles} from './subtitle-import.mjs';
+import {importedCuesFor, lyricDraft, parseSubtitles} from './subtitle-import.mjs';
 import {reviewToSrt} from '../shared/sidecar.mjs';
 import {checkExportPaths, saveSidecar} from './export-files.mjs';
 import {DEFAULT_ASR_MODEL, canonicalAsrModel} from '../shared/models.mjs';
@@ -70,9 +71,10 @@ export function publicSong(state, folder) {
     } : null,
     importedSubtitles: state.importedSubtitles ? {
       format: state.importedSubtitles.format,
+      warning: state.importedSubtitles.warning,
       cueCount: state.importedSubtitles.cues?.length || 0,
     } : null,
-    generation: publicGeneration(state.generation),
+    generation: publicGeneration(state.generation,state),
     review: state.review || null,
     exportRecord: state.exportRecord ? {
       generationId: state.exportRecord.generationId,
@@ -224,10 +226,9 @@ export class Studio {
 
   async setLyrics(idOrName, {text, title, source = 'paste'} = {}) {
     const loaded = await this.load(idOrName);
-    if (typeof text === 'string') loaded.state.text = cleanText(text);
     if (typeof title === 'string') loaded.state.title = cleanText(title, 300);
     loaded.state.source = ['paste', 'model', 'asr', 'website'].includes(source) ? source : 'paste';
-    if (loaded.state.importedSubtitles?.text !== loaded.state.text) loaded.state.importedSubtitles = null;
+    if (typeof text === 'string') Object.assign(loaded.state,lyricDraft(text,loaded.state.source,loaded.state.video,loaded.state.importedSubtitles));
     loaded.state.revision += 1;
     await this.save(loaded.folder, loaded.state);
     return publicSong(loaded.state, collectionOf(this.config.root, loaded.folder));
@@ -290,19 +291,18 @@ export class Studio {
     if (options.align!==undefined && typeof options.align!=='boolean') throw new Error('align 必须为布尔值');
     const chosen = generationOptions({
       align: options.align !== false,
-      smartAlignment: options.smartAlignment, moraAlignment:options.moraAlignment,
+      smartAlignment: options.smartAlignment, moraAlignment:options.moraAlignment, moraMode:options.moraMode, vocalLocation:options.vocalLocation,
       audio: options.audio || (state.importedInstrumental ? 'imported' : 'separate'),
       model: canonicalAsrModel(options.model) || DEFAULT_ASR_MODEL,
     });
-    const importedCues = state.importedSubtitles?.videoId === state.video.id && state.importedSubtitles.text === state.text
-      ? state.importedSubtitles.cues : undefined;
+    const importedCues = importedCuesFor(state);
     if (state.generation?.status === 'running') throw new Error('其他进程正在生成此项目，请等待完成');
     process.env.KANA_WORK_DIR = loaded.folder;
     const {missing,message} = await createGenerationPreflight({root:this.root, signal})({
       storage:loaded.folder, video:state.video, options:chosen, importedCues, importedInstrumental:state.importedInstrumental,
     });
     if (missing.length) throw new Error(message);
-    const snapshot = protectedReview(state);
+    const snapshot = protectedReview(state,chosen.vocalLocation);
     const result = await generateArtifacts({
       previousId: previousGenerationId(state), root: this.root,
       storage: loaded.folder,
@@ -355,10 +355,15 @@ export class Studio {
     const loaded = await this.loadReview(idOrName);
     if (loaded.migrated) await this.saveReview(loaded);
     const issues = reviewIssues(loaded.state.review, loaded.state.video.metadata.durationUs);
+    const timings = new Map(loaded.state.generation.lines.map(l=>[l.id,l.timing]));
     return {
       project: publicSong(loaded.state, collectionOf(this.config.root, loaded.folder)),
       review: loaded.state.review,
       issues: issues.filter(item => item.messages.length),
+      timingHints: loaded.state.review.lines.flatMap((line,i)=>{
+        const message=timingHint(line,timings.get(line.id));
+        return message ? [{id:line.id,line:i+1,message}] : [];
+      }),
       unconfirmed: loaded.state.review.lines.filter(line => !line.confirmed).length,
     };
   }
@@ -366,7 +371,7 @@ export class Studio {
   async reviewApply(idOrName, review) {
     const loaded = await this.load(idOrName);
     if (!loaded.state.review) loaded.state.review = openReview(loaded.state, review?.generationId || loaded.state.generation?.id);
-    loaded.state.review = validateReview(loaded.state, review);
+    loaded.state.review = validateReview(loaded.state, review, 'automation');
     await this.saveReview(loaded);
     return this.reviewShow(idOrName);
   }

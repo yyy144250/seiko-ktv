@@ -354,3 +354,20 @@ def test_fill_lead_shifts_only_the_sweep_and_preserves_mora_pauses(project, tmp_
     for invalid in (-210, -15, 205, 5, 20.5, "100", True):
         with pytest.raises(ValueError, match="Fill lead"):
             build_layout(path, fill_lead_ms=invalid)
+
+
+@pytest.mark.parametrize("audio_duration", [0.89, 1.09])
+def test_direct_mv_decoding_uses_stem_timeline(tmp_path, audio_duration):
+    import subprocess
+    from scripts.align_local import decode_audio
+    from kana_engine.media import inspect_video, normalized_audio
+    from kana_engine.runtime import executable
+
+    video = tmp_path/"clip.mp4"
+    subprocess.run([executable("ffmpeg"), "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=black:s=320x240:d=1", "-f", "lavfi", "-i",
+                    f"sine=f=440:d={audio_duration}", "-pix_fmt", "yuv420p", str(video)], check=True)
+    timeline, _ = inspect_video(video)
+    stem = tmp_path/"normalized.wav"
+    normalized_audio(video, stem, timeline, timeline["audioStreamIndex"])
+    assert len(decode_audio(video)) == len(decode_audio(stem)) == 16_000

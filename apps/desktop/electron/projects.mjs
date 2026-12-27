@@ -12,6 +12,7 @@
 
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
+import {lyricDraft} from './subtitle-import.mjs';
 
 /**
  * 从视频文件名猜一个项目标题。
@@ -51,7 +52,8 @@ export function attachVideos(state, videos) {
     version:1,revision:0,projectId:randomUUID(),title:songTitle(item.name),text:'',
     source:'paste',video:item,candidates:[]
   }));
-  return {...state,video,importedSubtitles:null,importedInstrumental:null,
+  const draft=!state.video && state.text ? lyricDraft(state.text,state.source,video) : {importedSubtitles:null};
+  return {...state,video,...draft,importedInstrumental:null,
     title:state.title || (state.text ? '' : songTitle(video.name)),
     songs:[...additions,...(state.songs??[])]};
 }

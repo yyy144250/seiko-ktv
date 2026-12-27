@@ -5,7 +5,7 @@ const reasons: Record<string,string> = {
   original:'评分更支持原读音',
   disagreement:'不同模型或音轨的证据不够一致',
   'weak-audio':'静音对照或候选得分不足',
-  'no-repeat':'单句复听未能复现候选',
+  'no-repeat':'有模型在单句复听时未能复现候选',
   'no-word-time':'缺少可靠的词时间，只能做整句对比',
   incomplete:'可用的模型或音轨不足，未完成交叉验证',
   homophone:'两种写法可同音，听音无法区分',

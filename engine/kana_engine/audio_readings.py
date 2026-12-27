@@ -348,7 +348,9 @@ def _decision(evidence, expected, word_timed, before, candidate):
         return "disagreement"
     if any(e["gain"] < .5 or e["candidateLogp"] < -2.5 for e in evidence):
         return "weak-audio"
-    if not any(e["vote"] == "candidate" for e in evidence):
+    # The same decoder hearing its own guess twice on the two mixes is
+    # not independent confirmation when another decoder could not repeat it.
+    if {e["model"] for e in evidence if e["vote"] == "candidate"} != {e["model"] for e in evidence}:
         return "no-repeat"
     return "supported"
 

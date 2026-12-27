@@ -1,6 +1,6 @@
 """Align known text with local audio, retaining line IDs and original text.
 
-命令：`python scripts/align_local.py <audio> <lyrics> <output_dir> [--model ID] [--cache DIR] [--asr-windows]`
+命令：`python scripts/align_local.py <audio> <lyrics> <output_dir> [--model ID] [--cache DIR] [--asr-windows | --lrc-windows | --locate-imported ASR_JSON]`
 打包后：`seiko-worker align_local.py ...`；`refine_line.py` 也会在同一进程内调用本模块的 `main()`。
 
 调用方：
@@ -30,6 +30,7 @@ import time
 import numpy as np
 
 from kana_engine.alignment import map_aligned_lines
+from kana_engine import vocal_location
 from kana_engine.alignment_quality import needs_local_check
 from kana_engine.asr import alignment_provider, load_aligner, resolve_model_path
 from kana_engine.errors import EngineError
@@ -59,8 +60,16 @@ def diagnose_windows(lines, candidates_path, duration_us, output):
 
 
 def decode_audio(audio):
-    raw = run([executable("ffmpeg"), "-v", "error", "-nostdin", "-i", str(audio.resolve()),
-               "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+    source = ["-i", str(audio.resolve()), "-map", "0:a:0"]
+    # A direct MV (including a reference mix for reading checks) must have
+    # the same origin and end as the normalized stems, even with AAC padding.
+    if audio.suffix.lower() in {".mp4", ".mov", ".m4v"}:
+        from kana_engine.media import inspect_video, timeline_audio_filter
+
+        timeline, _ = inspect_video(audio)
+        source = ["-copyts", *source, "-af", timeline_audio_filter(timeline)]
+    raw = run([executable("ffmpeg"), "-v", "error", "-nostdin", *source,
+               "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
     pcm = np.frombuffer(raw, dtype="<f4").copy()
     if not len(pcm) or not np.isfinite(pcm).all():
         raise ValueError("Invalid input audio")
@@ -74,16 +83,23 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--model", default=DEFAULT_ASR_MODEL)
     parser.add_argument("--cache", type=Path, default=Path(os.environ.get('KANA_MODEL_DIR','.local/models'))/'asr')
+    parser.add_argument("--separated-vocals", action="store_true", help="Check gaps on a verified vocal stem")
+    parser.add_argument("--locate-imported", type=Path, help="Blind ASR candidates for whole-song location of imported cues")
+    parser.add_argument("--lrc-windows", action="store_true", help="Refine non-overlapping LRC intervals and trim silent edges")
     parser.add_argument("--asr-windows", action="store_true", help="Constrain each line to its ASR audio window; not standalone global alignment")
     parser.add_argument("--coarse-candidates", type=Path, help="Compare ASR windows, keep global timing unchanged")
     parser.add_argument("--smart", action="store_true", help="Experimental segmented alignment with local retries")
     parser.add_argument("--recover-from", type=Path, help="Retry only drifted occurrences from a global raw.json")
     parser.add_argument("--alternate-audio", type=Path)
     args = parser.parse_args()
+    if args.locate_imported and (args.coarse_candidates or args.asr_windows or args.lrc_windows):
+        parser.error("Imported location requires its own ASR candidates")
     if args.smart and not args.coarse_candidates:
         parser.error("--smart requires --coarse-candidates")
     if args.recover_from and (args.smart or not args.coarse_candidates):
         parser.error("--recover-from requires --coarse-candidates without --smart")
+    if args.lrc_windows:
+        args.asr_windows = True
     if args.coarse_candidates and args.asr_windows:
         parser.error("Diagnostics require global alignment")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -110,7 +126,16 @@ def main():
     # 演唱对齐不能套用语音识别的默认：单词最长 3 秒、VAD 静音裁剪都会切坏长音。
     options = ALIGN_OPTIONS
     trace = None
-    if args.recover_from:
+    located = None
+    if args.locate_imported:
+        heard = json.loads(args.locate_imported.read_text(encoding="utf-8"))
+        matches = vocal_location.plan_locations(lines, heard, len(pcm)*1_000_000//16000)
+        (args.output/"matches.json").write_text(json.dumps(matches, ensure_ascii=False), encoding="utf-8")
+        options = vocal_location.OPTIONS
+        data, located = vocal_location.align_located(model, pcm, lines, matches)
+        if args.separated_vocals:
+            vocal_location.check_vocal_gaps(pcm, lines, heard, located)
+    elif args.recover_from:
         if diagnostic["status"] != "diagnostic":
             raise ValueError("No reliable windows for recovery")
         initial = json.loads(args.recover_from.read_text(encoding="utf-8"))["segments"]
@@ -135,16 +160,19 @@ def main():
         previous = 0
         for line in lines:
             start, end = line.get("startUs"), line.get("endUs")
+            # A container can outlast its decoded audio by a fraction of a second.
+            if args.lrc_windows and type(end) is int:
+                end = min(end, len(pcm)*1_000_000//16000)
             if type(start) is not int or type(end) is not int or not previous <= start < end <= len(pcm)/16000*1e6:
                 raise ValueError("ASR windows require valid startUs/endUs on every line")
             previous = end
             windows.append({"text": line["surface"], "start": start/1e6, "end": end/1e6})
-        options = WINDOW_OPTIONS
+        options = dict(WINDOW_OPTIONS, suppress_silence=True) if args.lrc_windows else WINDOW_OPTIONS
         result = model.align_words(pcm, windows, language="ja", **options)
     else:
         result = model.align(pcm, "\n".join(line["surface"] for line in lines), language="ja", **options)
     elapsed = time.monotonic() - started
-    if trace is None:
+    if trace is None and located is None:
         if result is None:
             raise EngineError("ALIGNMENT_INCOMPLETE", "No alignment result")
         data = result.to_dict()
@@ -158,7 +186,9 @@ def main():
               "durationUs": round(len(pcm)/16000*1e6), "seconds": elapsed,
               "options": options, "inputLines": len(lines), "outputSegments": sum(s is not None for s in data["segments"]),
               "audioAndTextOnly": True, "confirmed": False,
-              "mode": "asr-window-refinement" if args.asr_windows else "global-known-text"}
+              "mode": "lrc-window-refinement" if args.lrc_windows else "asr-window-refinement" if args.asr_windows else "global-known-text"}
+    if located is not None:
+        report.update(mode="imported-vocal-location", located=sum("search" in c for c in located))
     if trace:
         (args.output/"attempts.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
         report.update(mode=trace["mode"], attempts=len(trace["attempts"]), windowOptions=WINDOW_OPTIONS)
@@ -166,8 +196,8 @@ def main():
         report["coarse"] = diagnostic
     try:
         mapper = smart_candidates if trace else map_aligned_lines
-        candidates = mapper(lines, data["segments"], report["durationUs"])
-        if not trace and not args.asr_windows and not args.coarse_candidates:
+        candidates = located if located is not None else mapper(lines, data["segments"], report["durationUs"])
+        if located is None and not trace and not args.asr_windows and not args.coarse_candidates:
             report["needsLocalCheck"] = needs_local_check(candidates)
         if trace:
             for candidate, issues in zip(candidates, trace["issues"], strict=True):
@@ -179,7 +209,7 @@ def main():
                         candidate["recovered"] = True
         if args.asr_windows:
             for candidate in candidates:
-                candidate["issues"].append("depends-on-asr-window")
+                candidate["issues"].append("imported-timing-needs-review" if args.lrc_windows else "depends-on-asr-window")
         (args.output/"candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
         report["status"] = "failed-validation" if any(
             set(c["issues"]) & {"invalid-time-range", "overlapping-time-range"} for c in candidates

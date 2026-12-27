@@ -41,6 +41,8 @@ export function workerFailure(script, stderr, bundled = false) {
     return script === 'inspect_media.py' ? '视频检测失败，请检查文件是否完整、格式是否受支持'
       : '提取音轨失败，请检查视频和 FFmpeg 是否可用';
   }
+  if (script==='generate_readings.py' && stderr.includes('Original and vocal tracks have different lengths'))
+    return '原声与分离人声的时长不一致，请检查素材版本和音轨缓存';
   if (/local_files_only|LocalEntryNotFound|OfflineModeIsEnabled/.test(stderr))
     return '本地模型尚未安装，请先安装所选模型';
   return '本地处理失败，请检查素材格式、本地依赖和模型安装';

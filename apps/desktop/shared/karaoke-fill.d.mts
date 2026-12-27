@@ -3,11 +3,13 @@ type TimedLyric = Lyric & {mora?:MoraTiming;startUs:number|null;endUs:number|nul
 type FillWindow = {curve?:MoraCurve;startUs:number;endUs:number};
 export function singingGroups(line:Lyric): {text:string;reading?:string}[];
 export function lyricGroups(line:Lyric):string[];
-export function fillPlan(line:TimedLyric, enabled?:boolean): {groups:ReturnType<typeof singingGroups>; windows:FillWindow[];source:'mora'|'words'|'estimated'};
+export function fillPlan(line:TimedLyric, enabled?:boolean, mode?:MoraMode): {groups:ReturnType<typeof singingGroups>; windows:FillWindow[];source:'direct'|'mora'|'words'|'estimated'};
 export function groupWindows(line:TimedLyric): FillWindow[] | null;
 export function fillProgress(window:FillWindow,positionUs:number):number;
 export type MoraCurve = [number,number,number][];
-export type MoraTiming = {key:string;stable:number;count:number;curves:MoraCurve[]};
+export type MoraMode = 'guarded'|'direct';
+export type MoraTiming = {key:string;stable:number;count:number;curves?:MoraCurve[];directCurves?:MoraCurve[]};
+export function moraCurves(line:TimedLyric,mode?:MoraMode):MoraCurve[]|null;
 export function validMora(line:TimedLyric, mora?:MoraTiming):boolean;
 export function curveProgress(curve:MoraCurve,nowCs:number):number;
 export function moraKey(line:TimedLyric):string;

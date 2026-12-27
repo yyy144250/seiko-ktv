@@ -10,7 +10,8 @@
  * 切页滚顶、任务计时、离开页面前拦截，以及脏数据自动保存。
  */
 import { createRoot } from 'react-dom/client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {looksLikeLrc,parseLrc} from '../shared/lrc.mjs';
 import type { Candidate, ProfileInput, Workspace, GenerationOptions, Review, ReviewMedia, LocalModels, LyricSearch, LayoutPreview } from './types';
 import {compareLyrics} from '../shared/lyric-compare.mjs';
 import { unwrap } from './types';
@@ -87,7 +88,7 @@ function App({back}:{back:()=>void}) {
     unwrap(api.load()).then(data => {
       setWorkspace(data); setText(data.text); setTitle(data.title); setSource(data.source);
       setPage(data.generation ? 'processing' : data.video ? 'lyrics' : 'media');
-      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, moraAlignment:false, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, vocalLocation:false, moraAlignment:false, moraMode:'guarded', ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
       if (data.candidates.length) setCandidate(data.candidates[data.candidates.length-1]);
       setTextModel(data.profiles.find(p => p.kind === 'text')?.id || '');
       setReady(true);
@@ -107,7 +108,7 @@ function App({back}:{back:()=>void}) {
       setReview(data.review || null);
       setEngineLayout(null);
       if (!data.review) setReviewMedia(null);
-      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, moraAlignment:false, ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
+      if (data.generation?.options?.model) setGenerationOptions(current => ({...current, smartAlignment:undefined, vocalLocation:false, moraAlignment:false, moraMode:'guarded', ...data.generation!.options, model: canonicalAsrModel(data.generation!.options.model) || DEFAULT_ASR_MODEL}));
       setPage(current => {
         if ((current === 'review' || current === 'export') && data.review && data.generation) return current;
         if (data.generation) return 'processing';
@@ -149,7 +150,14 @@ function App({back}:{back:()=>void}) {
     return () => window.removeEventListener('beforeunload', handler);
   }, [dirty, reviewDirty, profileDirty, busy, saving, choosingVideo]);
   useEffect(() => { void api?.setDirty(dirty || reviewDirty || profileDirty); }, [api, dirty, reviewDirty, profileDirty]);
-  const lines = text.split('\n').filter(x => x.trim());
+  const durationUs=workspace.video?.metadata?.durationUs;
+  const lrc=useMemo(()=>{
+    if(source!=='paste' || !looksLikeLrc(text)) return null;
+    if(!durationUs) return {notice:'检测到 LRC，导入 MV 后将解析时间轴。'};
+    try {return {parsed:parseLrc(text,durationUs)};}
+    catch(error) {return {error:(error as Error).message};}
+  },[text,source,durationUs]);
+  const lines = (lrc?.parsed?.text??text).split('\n').filter(x => x.trim());
   const profiles = workspace.profiles;
   const selectedTextModel = profiles.find(p => p.id === textModel);
   const selectedAudioModel = profiles.find(p => p.id === audioModel);
@@ -236,8 +244,12 @@ function App({back}:{back:()=>void}) {
   async function checkReadings(){
     if(!api||!review||reviewDirty||busy)return null;
     setBusy(true);setError('');setNotice('');setProgress('正在核对平假名…');
-    try{return await unwrap(api.checkReadings({generationId:review.generationId,revision:review.revision}));}
-    catch(error){fail(error);return null;}finally{setBusy(false);}
+    try{
+      const {generationId,revision}=review;
+      const report=await unwrap(api.checkReadings({generationId,revision}));
+      setWorkspace(current=>({...current,reviewReadingCheck:{generationId,revision,report}}));
+      return report;
+    }finally{setBusy(false);}
   }
   async function refineLine(lineId:string,lastId?:string){
     if(!api||!review||reviewDirty||busy)return null;
@@ -260,7 +272,7 @@ function App({back}:{back:()=>void}) {
         const updated = await unwrap(api.chooseVideo());
         if (!updated) return;
         if(!title)setTitle(updated.title);
-        setWorkspace(updated);
+        setWorkspace(updated); setText(updated.text);
         setAllowUpload(false); setReplace(false);
         setNotice(text.trim() ? 'MV 已导入，已有歌词已保留，请确认歌曲和版本一致' : 'MV 已导入，下一步准备歌词');
       });
@@ -346,10 +358,10 @@ function App({back}:{back:()=>void}) {
     await action(async () => {
       if (!api) { setWorkspace({...workspace, text, title, source}); setNotice('已保存到当前预览会话；关闭页面后不会保留'); success = true; return; }
       const updated = await unwrap(api.saveDraft({revision: workspace.revision, text, title, source}));
-      setWorkspace(current => ({...current, revision: updated.revision, text: updated.text, title: updated.title, source: updated.source, importedSubtitles:updated.importedSubtitles, recoveredFromBackup:updated.recoveredFromBackup}));
+      setWorkspace(current => ({...current, revision: updated.revision, text: updated.text, title: updated.title, source: updated.source, generation:updated.generation, importedSubtitles:updated.importedSubtitles, recoveredFromBackup:updated.recoveredFromBackup}));
       setText(current => current === text ? updated.text : current);
       setTitle(current => current === title ? updated.title : current);
-      setNotice('歌词草稿已保存到本机工作区');
+      setNotice(lrc?.parsed ? 'LRC 已保存，正文和时间轴已分开。' : '歌词草稿已保存到本机工作区');
       success = true;
     });
     setSaving(false);
@@ -431,7 +443,7 @@ function App({back}:{back:()=>void}) {
   // autosave：就绪且非忙碌时，脏草稿或脏校对在 1200ms 后自动保存。
   // `pendingSave` 记住已排队的快照，避免同一内容重复提交。
   useEffect(()=>{
-    if(!ready||!api||busy||saving||choosingVideo||agentStatus?.active||(!dirty&&!reviewDirty))return;
+    if(!ready||!api||busy||saving||choosingVideo||agentStatus?.active||lrc?.error||(!dirty&&!reviewDirty))return;
     const key=JSON.stringify([workspace.revision,text,title,source,review]);
     if(pendingSave.current===key)return;
     const timer=setTimeout(()=>{
@@ -439,7 +451,7 @@ function App({back}:{back:()=>void}) {
       if(dirty)void save();else void saveReview();
     },1200);
     return ()=>clearTimeout(timer);
-  },[ready,busy,saving,choosingVideo,agentStatus,dirty,reviewDirty,text,title,source,review,workspace.revision]);
+  },[ready,busy,saving,choosingVideo,agentStatus,dirty,reviewDirty,text,title,source,review,workspace.revision,lrc]);
   /** 返回项目库。模型设置未保存则拦截；歌词/校对 dirty 时先保存。 */
   async function goHome(){
     if(profileDirty){setError('请先保存或取消模型设置');return;}
@@ -482,7 +494,7 @@ function App({back}:{back:()=>void}) {
       {page === 'media' ? <MediaStep video={workspace.video} ready={ready} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} onChoose={chooseVideo} onInspect={inspectVideo} onRelocate={relocateVideo} onContinue={()=>setPage('lyrics')}/>
       : page === 'processing' ? <ProcessingStep revision={workspace.revision} checkGeneration={api?.checkGeneration}
           onModels={()=>{navigate('settings'); void modelAction();}} video={workspace.video} text={text} lineCount={lines.length} dirty={dirty} busy={busy || choosingVideo || !!agentStatus?.active} desktop={Boolean(api)} options={generationOptions} onOptions={setGenerationOptions} generation={workspace.generation} progress={progress} elapsedMs={elapsedMs} ratio={progressRatio} importedInstrumental={workspace.importedInstrumental} onStart={startGeneration} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onReveal={()=>action(async()=>{await unwrap(api!.revealGeneration({id:workspace.generation!.id}));})} onSave={save} onInspect={inspectVideo} onImportInstrumental={importInstrumental} onLyrics={()=>setPage('lyrics')} onMedia={()=>setPage('media')} onReview={()=>enterReview()}/>
-      : page === 'review' && review ? <ReviewStep readingSummary={workspace.generation?.readingCheck} generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} videoWidth={workspace.video?.metadata?.width} videoHeight={workspace.video?.metadata?.height} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine} onAlignMora={alignMora} progress={progress} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onCheckReadings={checkReadings}/>
+      : page === 'review' && review ? <ReviewStep key={review.generationId} savedReadingCheck={workspace.reviewReadingCheck} readingSummary={workspace.generation?.readingCheck} generated={workspace.generation?.lines} review={review} media={reviewMedia} duration={workspace.video!.metadata!.durationUs} videoWidth={workspace.video?.metadata?.width} videoHeight={workspace.video?.metadata?.height} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} engineLayout={reviewDirty?null:engineLayout} layoutPending={layoutPending&&!reviewDirty} onChange={setReview} onSave={()=>saveReview()} onContinue={()=>saveReview(true)} onRefine={refineLine} onAlignMora={alignMora} progress={progress} onCancel={()=>action(async()=>{await unwrap(api!.cancel());})} onCheckReadings={checkReadings}/>
       : page === 'export' && review ? <ExportStep review={review} duration={workspace.video!.metadata!.durationUs} busy={busy||saving||!!agentStatus?.active} dirty={reviewDirty} progress={progress} lastExport={workspace.exportRecord} hasInstrumental={Boolean(reviewMedia?.instrumental)} onChange={setReview} onSave={()=>saveReview()} onExport={exportReview} onExportSidecar={exportSidecar} onReveal={()=>action(async()=>{await unwrap(api!.revealExport());})} onBack={()=>setPage('review')}/>
       : page === 'lyrics' ? <fieldset className="lyrics-lock" disabled={!!agentStatus?.active}>
         <section className="page-heading"><div><p className="eyebrow">STEP 02 · LYRICS</p><h1>准备这支 MV 的歌词</h1><p>先确定唱的内容，下一步再生成字幕时间、平假名和伴奏。</p></div><button disabled={!ready || saving || !dirty || !!agentStatus?.active} onClick={save}>{saving ? '保存中…' : dirty ? '保存草稿' : '草稿已保存'}</button></section>
@@ -494,7 +506,7 @@ function App({back}:{back:()=>void}) {
             <div className="tabs" role="tablist" aria-label="歌词来源">
               {([['paste','粘贴歌词'],['website','查找歌词'],['model','模型辅助'],['video','从音轨听写']] as const).map(([id,label]) => <button role="tab" aria-selected={tab===id} className={tab===id?'selected':''} key={id} onClick={() => setTab(id)}>{label}</button>)}
             </div>
-            {tab === 'paste' && <div className="source-info"><p>每句一行，空行保留为段落。重复副歌会保留。</p><button className="text-button" onClick={importText}>导入 TXT</button><button className="text-button" disabled={!api||busy} onClick={importSubtitles}>导入 SRT / LRC / ASS</button><input ref={file} hidden type="file" accept=".txt" onChange={e => action(async () => { const f=e.target.files?.[0]; if(f) {if(f.size>400000) throw new Error('文件过大');setText(await f.text());setSource('paste');} })}/>{workspace.importedSubtitles&&<p className="help">已导入 {workspace.importedSubtitles.format.toUpperCase()} 时间轴。正文保持不变时，生成阶段会直接沿用时间；修改正文后需重新对齐。</p>}</div>}
+            {tab === 'paste' && <div className="source-info"><p>每句一行，空行分段。可直接粘贴 LRC，自动识别时间轴。</p><button className="text-button" onClick={importText}>导入 TXT</button><button className="text-button" disabled={!api||busy} onClick={importSubtitles}>导入 SRT / LRC / ASS</button><input ref={file} hidden type="file" accept=".txt" onChange={e => action(async () => { const f=e.target.files?.[0]; if(f) {if(f.size>400000) throw new Error('文件过大');setText(await f.text());setSource('paste');} })}/></div>}
             {tab === 'model' && <div className="source-box">
               <div className="field-row"><label className="label" htmlFor="text-model">文本模型</label><button className="text-button" onClick={() => navigate('settings')}>配置模型 ↗</button></div>
               <select id="text-model" value={textModel} onChange={e => setTextModel(e.target.value)}><option value="">选择已配置的文本模型</option>{profiles.filter(p=>p.kind==='text').map(p=><option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}</select>
@@ -513,7 +525,13 @@ function App({back}:{back:()=>void}) {
               <button className="primary" disabled={busy || !api || !workspace.video || (audioModel!=='local'&&!allowUpload)} onClick={()=>generate('audio')}>听写歌词候选</button>
             </div>}
             <div className="field-row editor-label"><label className="label" htmlFor="lyrics">歌词正文</label><span>{lines.length} 行 · {source==='asr'?'音频识别':source==='model'?'模型候选':'手动编辑'}</span></div>
-            <textarea id="lyrics" className="lyrics-input" lang="ja" spellCheck={false} maxLength={100000} placeholder={'在这里粘贴日语歌词\n\n没有歌词也没关系，可使用模型辅助或从音轨听写。'} value={text} onChange={e=>{setText(e.target.value);setSource('paste');}}/>
+            {lrc?.error ? <p role="alert" className="warning">{lrc.error}。尚未保存，请修改后重试。</p>
+              : lrc ? <p role="status" className="help">{lrc.parsed?.warning??lrc.notice}</p>
+              : workspace.importedSubtitles && (workspace.text!==text
+                ? <p className="warning">正文已改动，保存后会移除导入时间轴。可在逐句校对时修改并保留时间。</p>
+                : <div className="help"><p>{workspace.importedSubtitles.warning} 修改正文会解除时间轴关联。</p>
+                  {workspace.importedSubtitles.raw && <details><summary>查看原始 LRC</summary><pre className="lrc-source">{workspace.importedSubtitles.raw}</pre></details>}</div>)}
+            <textarea id="lyrics" className="lyrics-input" lang="ja" spellCheck={false} maxLength={100000} placeholder={'在这里粘贴日语歌词或 LRC\n\n没有歌词也没关系，可使用模型辅助或从音轨听写。'} value={text} onChange={e=>{setText(e.target.value);setSource('paste');}}/>
             <div className="editor-footer"><span>{dirty ? '有未保存的修改' : '当前草稿已保存'} · {text.length} 字符</span><button disabled={!text.trim() || !api} onClick={()=>action(async()=>{if(await unwrap(api!.exportText({text})))setNotice('歌词已导出');})}>导出 TXT</button></div>
             <label className="label" htmlFor="compare-lyrics">对照另一版本歌词</label>
             <textarea id="compare-lyrics" className="lyrics-input" rows={4} placeholder="粘贴现场版、专辑版或另一来源的歌词，检查是否拿错版本。" value={compareText} onChange={e=>setCompareText(e.target.value)}/>

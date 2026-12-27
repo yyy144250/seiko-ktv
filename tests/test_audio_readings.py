@@ -196,3 +196,13 @@ def test_compound_recovered_from_audio_without_hints_and_scored_as_one_interval(
     assert not check_audio([row], pcm, lambda _: decode(None)*2)["changes"]
     row["readings"][1]["locked"] = True
     assert not check_audio([row], pcm, decode)["changes"]
+
+
+def test_two_tracks_from_one_decoder_do_not_overrule_an_unclear_second_decoder():
+    from kana_engine.audio_readings import _decision
+    evidence = [dict(model=model, track=track, vote="candidate" if model == "a" else "unclear",
+                     margin=3, gain=2, candidateLogp=-.3)
+                for model in ("a", "b") for track in ("vocals", "original")]
+    assert _decision(evidence, 4, True, "ほうまつ", "うたがた") == "no-repeat"
+    evidence[-1]["vote"] = "candidate"
+    assert _decision(evidence, 4, True, "あめ", "あま") == "supported"

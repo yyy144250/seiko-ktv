@@ -178,3 +178,47 @@ test('fill timing defaults to sync, migrates once and preserves acoustic times',
   assert.equal(state.review.revision,2);
   assert.equal(openReview(state,'generation').revision,2);
 });
+
+import {fillPlan, moraKey} from '../shared/karaoke-fill.mjs';
+import {confirmationLabel, editLine} from '../shared/review-anchors.mjs';
+
+test('direct mode survives save, keeps the guarded alternative and falls back by line',()=>{
+  const state=fixture();
+  state.review=openReview(state,'generation');
+  const row=state.review.lines[0];
+  const curves=[[[0,20,2],[50,100,1]],[[100,130,1]],[[130,160,1]],[[160,200,1]]];
+  const directCurves=structuredClone(curves);
+  directCurves[0][0][0]=10;
+  row.mora={curves,directCurves,key:moraKey(row),stable:2,count:5};
+  row.words=[{text:row.surface,startUs:0,endUs:2000000}];
+  const saved=validateReview(state,{...state.review,moraMode:'direct'});
+  const line=saved.lines[0];
+  assert.equal(fillPlan(line,true,saved.moraMode).source,'direct');
+  assert.equal(fillPlan(line,true,'direct').windows[0].curve[0][0],10);
+  assert.equal(fillPlan(line).windows[0].curve[0][0],0);
+  assert.equal(fillPlan(line,false,'direct').source,'words');
+  delete line.mora.directCurves;
+  assert.equal(fillPlan(line,true,'direct').source,'words');
+  delete line.words;
+  assert.equal(fillPlan(line,true,'direct').source,'estimated');
+  assert.throws(()=>validateReview(state,{...state.review,moraMode:'auto'}),/音拍模式/);
+});
+
+test('review confirmation origins are per field, trusted at save and unknown for legacy rows',()=>{
+  const state=fixture();
+  state.review=openReview(state,'generation');
+  const row=state.review.lines[0];
+  row.textConfirmed=true;
+  const changed=editLine(row,{readingsConfirmed:true});
+  assert.equal(confirmationLabel(changed,'textConfirmed'),'已确认（来源未知）');
+  assert.equal(confirmationLabel(changed,'readingsConfirmed'),'手动确认');
+  state.review=validateReview(state,{...state.review,lines:[changed]});
+  const automated=editLine(state.review.lines[0],{timingConfirmed:true});
+  const saved=validateReview(state,{...state.review,lines:[automated]},'automation').lines[0];
+  assert.equal(saved.confirmed,true);
+  assert.deepEqual(saved.confirmationSources,{readingsConfirmed:'manual',timingConfirmed:'automation'});
+  assert.equal(confirmationLabel(saved,'timingConfirmed'),'工具确认');
+  assert.equal(confirmationLabel(saved),'多种来源');
+  assert.deepEqual(editLine(saved,{startUs:10000}).confirmationSources,{readingsConfirmed:'manual'});
+  assert.equal(editLine(saved,{confirmed:false}).confirmationSources,undefined);
+});

@@ -48,3 +48,16 @@ export function displayRanges(lines, setting) {
     return {startUs: start, endUs, limited: start > desired};
   });
 }
+
+// Advisory only. Very short imports may be ad-libs, and long notes can be real.
+export function timingHint({surface,startUs,endUs},timing) {
+  if(!Number.isSafeInteger(startUs)||!Number.isSafeInteger(endUs)||startUs>=endUs)return '';
+  if (timing?.startUs===startUs && timing.endUs===endUs && timing.issues?.includes('vocal-gap-review'))
+    return '前方字幕空档检测到持续人声，请复听上一句结尾和本句开头';
+  const span=endUs-startUs;
+  if(span>20_000_000)return '单句超过 20 秒，请检查是否跨过间奏或尾奏';
+  const chars=Array.from(surface.replace(/[\s\p{P}]/gu,'')).length;
+  if(chars>=4 && span<chars*80_000)
+    return chars+' 个字符只有 '+Math.round(span/1000)+' 毫秒，请试听并核对相邻句的时间';
+  return '';
+}

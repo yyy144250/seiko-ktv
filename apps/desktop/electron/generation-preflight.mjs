@@ -8,7 +8,7 @@ export function createGenerationPreflight({root, signal, run = runPython}) {
   let catalog;
   return async ({storage, video, options, importedCues, importedInstrumental}) => {
     signal.throwIfAborted();
-    const {audio, align, model} = generationOptions(options);
+    const {audio, align, model, vocalLocation} = generationOptions(options);
     if (audio === 'imported') {
       if (!importedInstrumental?.path) throw new Error('请先导入自备伴奏');
       const info = await stat(importedInstrumental.path).catch(() => null);
@@ -22,7 +22,10 @@ export function createGenerationPreflight({root, signal, run = runPython}) {
     if (audio === 'separate') required.push({id: SEPARATOR_MODEL, name: '本地人声分离'});
     if (options.moraAlignment && (align || importedCues)) required.push({id:SOFA_MODEL,name:'SOFA 日语歌声'});
     if (align && !importedCues) required.push({id: model, name: resolveAsrModel(model).name});
-    if (required.length && !catalog) {
+    // Location is optional. Report a missing Whisper before a long job,
+    // without adding it to the download list or blocking import fallback.
+    const locate = vocalLocation && importedCues?.some(c=>!c.words);
+    if ((required.length || locate) && !catalog) {
       const result = await run(root, 'manage_models.py', ['list'], signal);
       const {models} = JSON.parse(result);
       if (!Array.isArray(models)) throw new Error('无法读取本地模型状态，请重新检查');
@@ -42,7 +45,11 @@ export function createGenerationPreflight({root, signal, run = runPython}) {
     const message = missing.length
       ? '缺少模型：' + missing.map(item => item.name).join('、') + '。请前往「模型设置」下载并安装，或调整生成选项。'
       : '';
-    return {required, missing, message, reuseStems, useImportedTiming: Boolean(importedCues)};
+    return {required, missing, message, reuseStems, useImportedTiming: Boolean(importedCues),
+      ...(importedCues?.some(c=>!c.words) ? {canLocateVocals:true} : {}),
+      ...(locate ? {locationModel:{name:resolveAsrModel(model).name,
+        installed:catalog.some(entry=>entry.id===model && entry.installed===true)}} : {}),
+      ...(importedCues?.some(c=>c.lrc && !c.words) ? {canRefineLrc:true} : {})};
   };
 }
 

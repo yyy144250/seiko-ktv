@@ -3,10 +3,12 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {editReading,readingParts} from '../shared/reading-edits.mjs';
 
 /** Independent local kana pass. Do not feed the reference text into the speech decoder. */
-export async function checkAudioReadings({lines, directory, audio, originalAudio, model, signal, runPython, onProgress}) {
+export async function checkAudioReadings({lines, directory, audio, originalAudio, model, signal, runPython, onProgress, includeConfirmed = false}) {
   const input = path.join(directory,'reading-input.json'), output = path.join(directory,'reading-check.json');
+  // Manual listening may propose alternatives for a confirmed row. Keep individual span locks.
   const timed = lines.map(({id,surface,readings,confirmed,readingsConfirmed,startUs,endUs,timing,words}) =>
-    ({id,surface,readings:readings||[],confirmed,readingsConfirmed,
+    ({id,surface,readings:readings||[],confirmed:includeConfirmed ? false : confirmed,
+      readingsConfirmed:includeConfirmed ? false : readingsConfirmed,
       words:timing?.words??words,
       startUs:timing?.valid===false ? null : timing ? timing.startUs : startUs,
       endUs:timing?.valid===false ? null : timing ? timing.endUs : endUs}));

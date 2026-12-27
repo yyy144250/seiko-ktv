@@ -230,3 +230,17 @@ test('control server requires the token and returns command results', async () =
   }
   assert.equal(await guiAlive(base), false);
 });
+
+test('lyrics.set detects pasted LRC and a bad replacement leaves the saved timeline intact',async()=>{
+  const studio=new Studio({base:await tempBase()});
+  const song=await studio.create({title:'LRC'});
+  const {folder,state}=await studio.load(song.id);
+  state.video={id:'video',name:'test.mp4',path:'test.mp4',metadata:{durationUs:5_000_000}};
+  await studio.save(folder,state);
+  const result=await runStudioCommand(studio,'lyrics.set',{project:song.id,text:'[00:01]空\n[00:02]'});
+  assert.equal(result.text,'空');
+  assert.equal(result.importedSubtitles.cueCount,1);
+  await assert.rejects(studio.setLyrics(song.id,{text:'[01:00]月'}),/LRC/);
+  const saved=await studio.load(song.id);
+  assert.equal(saved.state.importedSubtitles.cues[0].endUs,2_000_000);
+});

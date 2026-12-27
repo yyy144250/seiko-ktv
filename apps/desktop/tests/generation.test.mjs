@@ -463,3 +463,191 @@ test('automatic alignment reuses normalized audio and isolates malformed mora ro
   assert.equal(result.lines[1].mora,undefined);
   assert.equal(result.phases.at(-1).status,'needs-review');
 });
+
+import {parseLrc} from '../shared/lrc.mjs';
+import {openReview} from '../electron/review.mjs';
+import {reviewToSrt} from '../shared/sidecar.mjs';
+
+test('local LRC refinement stays within each occurrence and feeds reading check, SOFA and SRT',async()=>{
+  const input=await fixture();
+  const {text,cues}=parseLrc('[00:00]空\n[00:00]天空\n[00:01]\n[00:02]空\n[00:03]\n[00:04]<00:04>星<00:04.9>',5_000_000);
+  const options={...input.options,align:true,moraAlignment:true};
+  const check=await createGenerationPreflight({...input,run:async()=>JSON.stringify({models:[]})})({...input,options,importedCues:cues});
+  assert.equal(check.canRefineLrc,true);
+  assert.equal(check.required.length,1);
+  const steps=[];
+  let windows,verified,mora;
+  const generation=await generateArtifacts({...input,text,options,importedCues:cues,runPython:async(script,args)=>{
+    steps.push(script);
+    if(script==='manage_models.py')return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed:true}]});
+    if(script==='prepare_audio.py')return;
+    if(script==='align_local.py'){
+      assert.ok(args.includes('--lrc-windows'));
+      windows=JSON.parse(await readFile(args[1],'utf8'));
+      await mkdir(args[2]);
+      await writeFile(path.join(args[2],'candidates.json'),JSON.stringify(windows.map((w,i)=>{
+        const startUs=w.startUs+100000, endUs=w.endUs+(i?100000:-100000);
+        return {...w,startUs,endUs,words:[{text:w.surface,startUs,endUs}]};
+      })));
+      return;
+    }
+    const data=JSON.parse(await readFile(args[0],'utf8'));
+    if(script==='align_mora.py'){
+      mora=data.lines;
+      await writeFile(args[1],'[]');
+    }else if(args.includes('--check-audio')){
+      verified=data;
+      await writeFile(args[1],JSON.stringify({checked:data.length,checkedIds:data.map(l=>l.id),changes:[]}));
+    }else await writeFile(args[1],JSON.stringify(data.map(l=>({...l,readings:[{start:0,end:1,reading:'そら'}]}))));
+  }});
+  assert.equal(generation.status,'needs-review');
+  assert.deepEqual(steps,['generate_readings.py','manage_models.py','align_local.py','generate_readings.py','prepare_audio.py','align_mora.py']);
+  assert.equal(windows.length,2);
+  assert.ok(generation.lines[1].timing.issues.includes('lrc-refinement-unreliable'));
+  assert.ok(!generation.lines[2].timing.issues.includes('lrc-refinement-unreliable'));
+  assert.equal(windows[0].endUs,1_000_000);
+  assert.notEqual(windows[0].id,windows[1].id);
+  for(const rows of [verified,mora]){
+    assert.deepEqual(rows.map(l=>[l.startUs,l.endUs]),[[100000,900000],[2000000,3000000],[4000000,4900000]]);
+    assert.deepEqual(rows[2].words,cues[2].words);
+    assert.equal(rows[0].words[0].startUs,100000);
+    assert.equal(rows[1].words,undefined);
+  }
+  const review=openReview({generation,text,video:input.video,importedSubtitles:{videoId:input.video.id,text,cues}},generation.id);
+  assert.throws(()=>openReview({generation,text,video:input.video,importedSubtitles:{videoId:input.video.id,text,cues:[{...cues[0],endUs:800000},...cues.slice(1)]}},generation.id),/时间轴已改变/);
+  assert.equal(review.lines[0].confirmed,false);
+  assert.equal(review.lines[0].translation,'天空');
+  assert.equal(review.lines[1].paragraphBreakBefore,true);
+  assert.match(reviewToSrt(review),/00:00:00,100 --> 00:00:00,900\n空\n\n2/);
+  assert.match(reviewToSrt({...review,showTranslation:true}),/空\n天空/);
+  assert.equal(cues[0].startUs,0);
+});
+
+test('LRC times survive missing models, failed refinement, opt-out and cancellation',async()=>{
+  for(const mode of ['missing','failed','off','cancel']){
+    const input=await fixture();
+    const {text,cues}=parseLrc('[00:01]空\n[00:03]',5000000);
+    const ctrl=new AbortController();
+    const calls=[];
+    const result=await generateArtifacts({...input,text,signal:ctrl.signal,importedCues:cues,
+      options:{...input.options,align:mode!=='off'},runPython:async(script,args)=>{
+        if(script==='generate_readings.py')return readings(script,args);
+        calls.push(script);
+        if(script==='manage_models.py')return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed:mode!=='missing'}]});
+        if(mode==='cancel')ctrl.abort();
+        throw new Error('alignment failed');
+      }});
+    assert.deepEqual(calls,mode==='off'?[]:mode==='missing'?['manage_models.py']:['manage_models.py','align_local.py']);
+    assert.equal(result.status,mode==='cancel'?'cancelled':'needs-review');
+    assert.equal(result.lines[0].timing.endUs,3000000);
+    if(mode==='failed')assert.match(result.phases[3].message,/未完成/);
+  }
+});
+
+import {applyVocalLocations} from '../electron/lrc-alignment.mjs';
+
+test('opt-in imported SRT location uses full audio before local calibration, then readings',async()=>{
+  const input=await fixture(),steps=[];
+  const cues=[{surface:'今日は晴れ',startUs:2200000,endUs:3000000},{surface:'今日は晴れ',startUs:3100000,endUs:4200000}];
+  const options={...input.options,align:true,vocalLocation:true};
+  const preflight=await createGenerationPreflight({...input,run:async(_root,script,args)=>{
+    assert.equal(script,'manage_models.py');
+    assert.deepEqual(args,['list']);
+    return JSON.stringify({models:[]});
+  }})({...input,options,importedCues:cues});
+  assert.equal(preflight.locationModel.installed,false);
+  assert.deepEqual(preflight.missing,[]);
+  assert.equal(preflight.canLocateVocals,true);
+  assert.equal(preflight.canRefineLrc,undefined);
+  assert.throws(()=>generationOptions({...options,vocalLocation:'on'}),/vocalLocation/);
+  let seen;
+  const result=await generateArtifacts({...input,options,importedCues:cues,runPython:async(script,args)=>{
+    steps.push(script);
+    if(script==='manage_models.py')return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed:true}]});
+    if(script==='transcribe_local.py'){
+      assert.equal(args[0],input.video.path);
+      assert.ok(args.includes('--trim-quiet-edges') && args.includes('--coarse-cache'));
+      await mkdir(args[1]);
+      await writeFile(path.join(args[1],'report.json'),JSON.stringify({segments:2}));
+      return;
+    }
+    if(script==='align_local.py'){
+      assert.ok(args.includes('--locate-imported'));
+      const lines=JSON.parse(await readFile(args[1]));
+      await mkdir(args[2]);
+      const startUs=100000,endUs=1200000;
+      const rows=[{...lines[0],startUs,endUs,words:[{text:lines[0].surface,startUs,endUs}],score:.99,
+        search:{startUs:0,endUs:1300000}}, {id:lines[1].id,surface:lines[1].surface}];
+      return writeFile(path.join(args[2],'candidates.json'),JSON.stringify(rows));
+    }
+    const rows=JSON.parse(await readFile(args[0]));
+    if(args.includes('--check-audio')){
+      seen=rows;
+      return writeFile(args[1],JSON.stringify({checked:0,checkedIds:[],changes:[]}));
+    }
+    return writeFile(args[1],JSON.stringify(rows.map(l=>({...l,readings:[{start:0,end:2,reading:'きょう'}]}))));
+  }});
+  assert.deepEqual(steps,['generate_readings.py','manage_models.py','transcribe_local.py','align_local.py','generate_readings.py']);
+  assert.deepEqual(result.vocalLocation,{count:1,moved:1,retained:1});
+  assert.equal(seen[0].startUs,100000);
+  assert.equal(seen[0].words.length,1);
+  assert.equal(result.lines[0].timing.location.original.startUs,2200000);
+  assert.equal(seen[1].startUs,3100000);
+  assert.ok(result.lines[1].timing.issues.includes('vocal-location-uncertain'));
+});
+
+test('failed or cancelled whole-song location keeps existing time and never downloads a model',async()=>{
+  for(const mode of ['off','missing','failed','cancel']){
+    const input=await fixture(),ctrl=new AbortController(),calls=[];
+    const importedCues=[0,1].map(i=>({surface:'今日は晴れ',startUs:1000000*i,endUs:1000000*(i+1)}));
+    const result=await generateArtifacts({...input,signal:ctrl.signal,importedCues,
+      options:{...input.options,vocalLocation:true,align:mode!=='off'},
+      runPython:async(script,args)=>{
+        if(script==='generate_readings.py')return readings(script,args);
+        calls.push(script);
+        if(script==='manage_models.py')return JSON.stringify({models:[{id:DEFAULT_ASR_MODEL,installed:mode!=='missing'}]});
+        if(mode==='cancel')ctrl.abort();
+        throw new Error('failed');
+      }});
+    assert.deepEqual(calls,mode==='off'?[]:mode==='missing'?['manage_models.py']:['manage_models.py','transcribe_local.py']);
+    assert.equal(result.lines[0].timing.endUs,1000000);
+    assert.equal(result.status,mode==='cancel'?'cancelled':'needs-review');
+    if(mode==='failed')assert.match(result.phases[3].message,/沿用导入时间轴/);
+  }
+});
+
+test('location refuses collisions with word timestamps and resolves small edge overlaps without mutating input',()=>{
+  const cues=[0,1,2].map(i=>({surface:'はれ',startUs:i*1000000,endUs:(i+1)*1000000}));
+  cues[0].words=[{text:'はれ',startUs:0,endUs:1000000}];
+  const lines=cues.map((c,i)=>({id:String(i),surface:c.surface,timing:{...c,issues:[]}}));
+  const make=(i,startUs,endUs)=>({id:String(i),surface:'はれ',startUs,endUs,score:1,
+    search:{startUs,endUs},words:[{text:'はれ',startUs,endUs}]});
+  const candidates=[make(0,0,800000),make(1,940000,1700000),make(2,2000000,2900000)];
+  const updated=applyVocalLocations(lines,cues,candidates,3000000);
+  assert.equal(updated.count,2);
+  assert.equal(updated.lines[0],lines[0]);
+  assert.equal(updated.lines[1].timing.words[0].startUs,1000000);
+  assert.equal(candidates[1].words[0].startUs,940000);
+  const conflicts=applyVocalLocations(lines,cues,[candidates[0],make(1,400000,1400000),make(2,1500000,2700000)],3000000);
+  assert.equal(conflicts.count,0);
+  assert.equal(conflicts.retained,2);
+});
+
+test('recovered pickup yields a small overlap to the next measured onset and keeps bigger conflicts for review',()=>{
+  const cues=[{startUs:5000000,endUs:6000000},{startUs:6000000,endUs:7000000}];
+  const lines=cues.map((c,i)=>({id:String(i),surface:'はれ',timing:{...c,issues:[]}}));
+  const candidates=lines.map(({id,surface},i)=>{
+    const startUs=i?5940000:1000000,endUs=cues[i].endUs;
+    return {id,surface,startUs,endUs,score:1,search:{startUs,endUs},pickup:!i,gapUs:i?0:4000000,
+      words:[{text:surface,startUs,endUs}]};
+  });
+  const result=applyVocalLocations(lines,cues,candidates,7000000);
+  assert.equal(result.pickups,1);
+  assert.equal(result.lines[0].timing.words[0].endUs,5940000);
+  assert.equal(candidates[0].endUs,6000000);
+  candidates[1].startUs=candidates[1].search.startUs=candidates[1].words[0].startUs=5600000;
+  const rejected=applyVocalLocations(lines,cues,candidates,7000000);
+  assert.equal(rejected.gaps,1);
+  assert.equal(rejected.lines[0].timing.startUs,5000000);
+  assert.ok(rejected.lines[0].timing.issues.includes('vocal-gap-review'));
+});

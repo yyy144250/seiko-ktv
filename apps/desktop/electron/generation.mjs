@@ -17,8 +17,10 @@ import { access, readFile, writeFile, mkdir, mkdtemp, rm, rename, stat, copyFile
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import {refineLrc,locateImported} from './lrc-alignment.mjs';
 import {alignMoras} from './mora-alignment.mjs';
 import {checkAudioReadings, correctDraft} from './reading-check.mjs';
+import {importedCuesFor} from './subtitle-import.mjs';
 import { cleanText, lyricLines, textDigest } from './domain.mjs';
 import {SEPARATOR_MODEL, canonicalAsrModel, isAsrModel} from '../shared/models.mjs';
 
@@ -38,9 +40,13 @@ export function generationOptions(value) {
       || !isAsrModel(value.model)) throw new Error('请选择有效的生成方式');
   if (value.smartAlignment!==undefined && typeof value.smartAlignment!=='boolean')
     throw new Error('smartAlignment 必须为布尔值');
+  if (value.vocalLocation!==undefined && typeof value.vocalLocation!=='boolean')
+    throw new Error('vocalLocation 必须为布尔值');
   if (value.moraAlignment!==undefined && typeof value.moraAlignment!=='boolean')
     throw new Error('moraAlignment 必须为布尔值');
-  return {...(value.moraAlignment ? {moraAlignment:true}:{}), align: value.align, audio: value.audio, model: canonicalAsrModel(value.model),
+  if(value.moraMode!==undefined && !['guarded','direct'].includes(value.moraMode))
+    throw new Error('音拍模式无效');
+  return {...(value.moraAlignment && value.moraMode ? {moraMode:value.moraMode}:{}),...(value.vocalLocation && value.align ? {vocalLocation:true}:{}),...(value.moraAlignment ? {moraAlignment:true}:{}), align: value.align, audio: value.audio, model: canonicalAsrModel(value.model),
     ...(value.smartAlignment===undefined ? {} : {smartAlignment:value.smartAlignment})};
 }
 
@@ -51,6 +57,19 @@ export function generationOptions(value) {
  */
 export function sameGenerationInput(result, video, text) {
   return Boolean(result && video && result.videoId === video.id && result.textDigest === textDigest(cleanText(text)));
+}
+
+/**
+ * 校准后句首句尾可能发生变化。按导入内容判断，兼容旧项目未存摘要的情况。
+ */
+export function sameImportedTiming(result,cues) {
+  if(result?.importedTimingDigest)
+    return !!cues && result.importedTimingDigest===textDigest(JSON.stringify(cues));
+  return !cues || (result?.lines?.length===cues.length && cues.every((cue,i)=>{
+    const line=result.lines[i];
+    return line.timing?.startUs===cue.startUs && line.timing?.endUs===cue.endUs &&
+      line.translation===cue.translation && (!cue.words || JSON.stringify(line.timing.words)===JSON.stringify(cue.words));
+  }));
 }
 
 /**
@@ -130,14 +149,14 @@ export function transcriptionCacheArgs(storage, video) {
   return ['--coarse-cache', path.join(storage, 'jobs', 'asr-cache'), '--video-sha256', video.metadata.sha256];
 }
 
-async function locateVocals({root, storage, directory, video, signal, runPython, analysisAudio, model}) {
+async function locateVocals({root, storage, directory, video, signal, runPython, analysisAudio, model, trim=false}) {
   const output = path.join(directory, 'coarse');
   const stems = path.join(directory, 'stems');
   const existing = analysisAudio === path.join(stems, 'vocals.wav')
     ? {source: stems} : await findVerifiedStems({root, storage, directory, video, signal});
   const audio = existing ? path.join(existing.source, 'vocals.wav') : analysisAudio;
   signal.throwIfAborted();
-  await runPython('transcribe_local.py', [audio, output, '--model', model, ...transcriptionCacheArgs(storage, video)], signal);
+  await runPython('transcribe_local.py', [audio, output, '--model', model, ...(trim?['--trim-quiet-edges']:[]), ...transcriptionCacheArgs(storage, video)], signal);
   const report = JSON.parse(await readFile(path.join(output, 'report.json'), 'utf8'));
   if (!report.segments) throw new Error('听写没有可用的片段');
   return {audio, source: existing ? 'vocals' : 'original', cacheHit: report.coarseCache?.hit === true,
@@ -197,7 +216,18 @@ async function generate(id, {previousId, root, storage, video, text, options, si
   }
   const directory = path.join(storage, 'generations', id);
   await mkdir(directory, {recursive: true});
+  const locateImportedTiming=options.vocalLocation && importedCues?.some(c=>!c.words);
+  const calibrate=options.align && importedCues?.some(c=>c.lrc && !c.words);
+  let installed;
+  async function hasModel() {
+    if(installed===undefined) {
+      const {models}=JSON.parse(await runPython('manage_models.py',['list'],signal));
+      installed=models.some(entry=>entry.id===options.model && entry.installed===true);
+    }
+    return installed;
+  }
   const result = {id, previousId, ownerPid: process.pid, videoId: video.id, videoName: video.name, videoSha256: video.metadata.sha256,
+    ...(importedCues?{importedTimingDigest:textDigest(JSON.stringify(importedCues))}:{}),
     textDigest: textDigest(text), options, status: 'running', createdAt: new Date().toISOString(),
     directory, lines, phases: [
       {id: 'media', label: '检查素材', status: 'pending'},
@@ -205,7 +235,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       // 保留原声且（不对齐，或已有导入时间轴）时，不必分离；对齐阶段仍可能需要抽取的音轨，
       // 但 original 路径会在 phase 2 里准备 audio.wav。
       {id: 'separation', label: options.audio === 'imported' ? '导入伴奏' : '准备音轨', status: options.audio === 'original' && (!options.align || importedCues) ? 'skipped' : 'pending'},
-      {id: 'alignment', label: importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
+      {id: 'alignment', label: locateImportedTiming?'全曲人声定位与逐句校准':calibrate?'按音频校准 LRC':importedCues?'使用导入时间轴':'对齐演唱时间', status: options.align || importedCues ? 'pending' : 'skipped'},
       {id: 'pronunciation', label: '按音频核对平假名', status: 'pending'},
       ...(options.moraAlignment ? [{id:'mora',label:'精细音拍对齐',status:options.align||importedCues?'pending':'skipped'}] : []),
     ], artifacts: []};
@@ -244,7 +274,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       result.lines = readings;
     });
     const prepared = path.join(directory, 'prepared');
-    let analysisAudio;
+    let analysisAudio, preparedMix;
     await phase(2, async () => {
       if(options.audio==='separate') {
         const reused=await findVerifiedStems({root,storage,directory,video,signal});
@@ -257,7 +287,8 @@ async function generate(id, {previousId, root, storage, video, text, options, si
         }
       }
       await runPython('prepare_audio.py', [video.path, prepared], signal);
-      analysisAudio = path.join(prepared, 'audio.wav');
+      preparedMix = path.join(prepared, 'audio.wav');
+      analysisAudio = preparedMix;
       if (options.audio === 'original') { result.phases[2].message = '保留原声，已准备对齐音轨'; return; }
       if (options.audio === 'imported') {
         const stems = path.join(directory, 'stems');
@@ -291,9 +322,53 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       if(importedCues) {
         if(importedCues.length!==lines.length || importedCues.some((c,i)=>c.surface!==lines[i].surface)) throw new Error('导入字幕已与正文不一致，请重新导入或使用演唱对齐');
         let previous=0;
-        result.lines=result.lines.map((line,i)=>{const cue=importedCues[i];const valid=Number.isSafeInteger(cue.startUs)&&Number.isSafeInteger(cue.endUs)&&cue.startUs>=previous&&cue.startUs<cue.endUs&&cue.endUs<=video.metadata.durationUs;previous=cue.endUs;
-          if(!valid)throw new Error('导入字幕时间越界或重叠');return {...line,timing:{startUs:cue.startUs,endUs:cue.endUs,valid:true,issues:['imported-timing-needs-review']}};});
-        result.phases[3].status='needs-review';result.phases[3].message='保留文件时间轴，已跳过模型对齐';return;
+        result.lines=result.lines.map((line,i)=>{
+          const cue=importedCues[i];
+          const {startUs,endUs,translation,words}=cue;
+          if(!Number.isSafeInteger(startUs)||!Number.isSafeInteger(endUs)||startUs<previous||startUs>=endUs||endUs>video.metadata.durationUs)
+            throw new Error('导入字幕时间越界或重叠');
+          previous=endUs;
+          return {...line,...(cue.paragraphBreakBefore?{paragraphBreakBefore:true}:{}),
+            ...(translation?{translation}:{}),timing:{startUs,endUs,valid:true,
+            issues:['imported-timing-needs-review'],...(words?{words}:{})}};
+        });
+        const step=result.phases[3];
+        step.status='needs-review';
+        step.message='已沿用导入时间轴，跳过全曲对齐';
+        if(locateImportedTiming || calibrate) {
+          try {
+            if(!await hasModel()) {
+              step.message='未安装所选模型，已沿用导入时间轴';
+              return;
+            }
+            if(locateImportedTiming) {
+              onProgress?.({message:'正在听取整首歌，定位每句人声…'});
+              const {audio,...coarse}=await locateVocals({root,storage,directory,video,signal,runPython,
+                analysisAudio:readingAudio||video.path,model:options.model,trim:true});
+              result.coarse=coarse;
+              readingAudio=audio;
+              signal.throwIfAborted();
+              onProgress?.({message:'正在匹配歌词顺序，校准每句起止和逐词时间…'});
+              const {lines:updated,...summary}=await locateImported({lines:result.lines,cues:importedCues,audio,separated:coarse.source==='vocals',
+                directory,model:options.model,durationUs:video.metadata.durationUs,signal,runPython});
+              result.lines=updated;
+              result.vocalLocation=summary;
+              step.message='全曲定位后校准 '+summary.count+' 句，其中起止变动至少 2 秒的有 '+summary.moved+
+                ' 句。证据不足或与相邻句冲突的 '+summary.retained+' 句沿用原时间，请试听。'+
+                (summary.pickups?'已找回 '+summary.pickups+' 处句首长音。':'')+
+                (summary.gaps?summary.gaps+' 处空档疑似有人声，请复听。':'');
+              return;
+            }
+            const refined=await refineLrc({lines:result.lines,cues:importedCues,audio:readingAudio||video.path,
+              directory,model:options.model,signal,runPython});
+            result.lines=refined.lines;
+            step.message='按音频校准 '+refined.count+' 句，沿用 LRC 原时间 '+(lines.length-refined.count)+' 句，请试听核对';
+          } catch(error) {
+            signal.throwIfAborted();
+            step.message=(locateImportedTiming?'全曲定位未完成，已沿用导入时间轴。':'音频校准未完成，已沿用 LRC 时间轴。')+error.message;
+          }
+        }
+        return;
       }
       if (!analysisAudio) throw new Error('缺少分析音轨，请重新生成');
       const aligned = path.join(directory, 'alignment');
@@ -374,8 +449,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       try {
         if (importedCues) {
           // 文件时间轴本身不依赖 Whisper。只复用本机已有模型，不触发下载。
-          const {models} = JSON.parse(await runPython('manage_models.py', ['list'], signal));
-          if (!models.some(entry=>entry.id===options.model && entry.installed===true)) {
+          if (!await hasModel()) {
             pronunciation.status = 'skipped';
             pronunciation.message = '未安装所选本地模型，保留导入时间轴和词典注音';
             return;
@@ -383,7 +457,7 @@ async function generate(id, {previousId, root, storage, video, text, options, si
           readingAudio ||= video.path;
         }
         const hasVocals = result.artifacts.some(a=>a.name==='vocals.wav') || result.coarse?.source==='vocals';
-        const originalAudio = hasVocals ? video.path : undefined;
+        const originalAudio = hasVocals ? preparedMix || video.path : undefined;
         const check = await checkAudioReadings({lines:result.lines,directory,audio:readingAudio,originalAudio,
           model:options.model,signal,runPython,onProgress});
         result.lines = correctDraft(result.lines,check);
@@ -408,10 +482,10 @@ async function generate(id, {previousId, root, storage, video, text, options, si
       try {
         const normalized=analysisAudio===path.join(prepared,'audio.wav') ? path.join(prepared,'normalized.wav') : undefined;
         const candidate=await moraProposal({root,storage,video,generation:result,directory,normalized,
-          lines:result.lines,signal,runPython,onProgress});
+          lines:result.lines,signal,runPython,onProgress,mode:options.moraMode});
         result.lines=candidate.lines;
         step.message=candidate.message;
-        if (candidate.count<result.lines.length) step.status='needs-review';
+        if ((options.moraMode==='direct'?candidate.directCount:candidate.guardedCount)<result.lines.length) step.status='needs-review';
       } catch(error) {
         signal.throwIfAborted();
         step.status='needs-review';
@@ -438,15 +512,16 @@ async function generate(id, {previousId, root, storage, video, text, options, si
  * 输入：result 或空。输出：不含绝对路径的视图；没有结果时返回 null。
  * 为什么剥掉 directory：渲染进程不应拿到项目内的真实路径。
  */
-export function publicGeneration(result) {
+export function publicGeneration(result, state) {
   if (!result) return null;
   const {directory, ownerPid, ...view} = result;
+  if(state && !sameImportedTiming(result,importedCuesFor(state))) view.timingChanged=true;
   return view;
 }
 
 // Reuse the current separated voice even if the user removed the accompaniment.
 // A project without stems can still use a fresh, time-normalized original track.
-export async function moraProposal({root,storage,video,generation,directory,normalized,lines,signal,runPython,onProgress}) {
+export async function moraProposal({root,storage,video,generation,directory,normalized,lines,signal,runPython,onProgress,mode}) {
   let audio;
   if (generation.artifacts.some(a=>a.name==='vocals.wav')) {
     const dir=path.join(storage,'generations',generation.id,'stems');
@@ -460,7 +535,7 @@ export async function moraProposal({root,storage,video,generation,directory,norm
     audio=stems ? path.join(stems.source,'vocals.wav') : normalized;
   }
   signal.throwIfAborted();
-  if (audio) return alignMoras({lines,audio,directory,signal,runPython,onProgress});
+  if (audio) return alignMoras({mode,lines,audio,directory,signal,runPython,onProgress});
 
   // Imported cue sheets and older projects may not have prepared audio.
   const tmp=await mkdtemp(path.join(directory,'mora-audio-'));
@@ -468,7 +543,7 @@ export async function moraProposal({root,storage,video,generation,directory,norm
     const prepared=path.join(tmp,'prepared');
     await runPython('prepare_audio.py',[video.path,prepared],signal);
     signal.throwIfAborted();
-    return await alignMoras({lines,audio:path.join(prepared,'normalized.wav'),directory,signal,runPython,onProgress});
+    return await alignMoras({mode,lines,audio:path.join(prepared,'normalized.wav'),directory,signal,runPython,onProgress});
   } finally {
     await rm(tmp,{recursive:true,force:true});
   }

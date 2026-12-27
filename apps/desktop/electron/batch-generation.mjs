@@ -1,7 +1,8 @@
 /** 项目库的批量生成。每个项目独立读写，不能借用窗口当前项目的 state 或保存队列。 */
+import {importedCuesFor} from './subtitle-import.mjs';
 import {protectedLine} from '../shared/review-anchors.mjs';
 import {existsSync} from 'node:fs';
-import {generateArtifacts, generationOptions, sameGenerationInput} from './generation.mjs';
+import {generateArtifacts, generationOptions, sameGenerationInput, sameImportedTiming} from './generation.mjs';
 import {projectFolder, readSong, saveSong} from './library.mjs';
 import {previousGenerationId} from './recovery.mjs';
 
@@ -9,20 +10,16 @@ async function generateSong(item, {root, libraryRoot, options, signal, checkMode
   if (item.broken) throw new Error('无法读取项目，请检查项目文件');
   const song = await readSong(libraryRoot, item.id);
   if (song.recoveredFromBackup) return {status: 'skipped', reason: '已从备份恢复，请先打开项目核对最近修改'};
-  const {video, text, generation, importedSubtitles, importedInstrumental} = song;
+  const {video, text, generation, importedInstrumental} = song;
   if (!video?.metadata?.audioCodec || !text.trim()) {
     return {status: 'skipped', reason: '请先导入带音轨的视频并保存歌词'};
   }
   // readSong 已将上次异常退出留下的运行记录标记为 interrupted。
   if (generation?.status === 'running') return {status: 'skipped', reason: '其他任务正在处理此项目'};
   const current = sameGenerationInput(generation, video, text);
-  const importedCues = importedSubtitles?.videoId === video.id && importedSubtitles.text === text
-    ? importedSubtitles.cues : undefined;
+  const importedCues = importedCuesFor(song);
   // 同一正文也可能重新导入了不同的时间轴或伴奏。已保存的人工稿仍在下面单独保护。
-  const sameTiming = !importedCues || (generation?.lines?.length === importedCues.length && importedCues.every((cue,i)=>{
-    const timing=generation.lines[i].timing;
-    return timing?.startUs===cue.startUs && timing?.endUs===cue.endUs;
-  }));
+  const sameTiming = sameImportedTiming(generation,importedCues);
   const sameTrack = generation?.options?.audio !== 'imported'
     || generation.importedInstrumental?.sha256 === importedInstrumental?.sha256;
   if (current && generation.status === 'needs-review' && generation.lines?.length && sameTiming && sameTrack) {

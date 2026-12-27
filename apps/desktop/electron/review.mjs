@@ -14,10 +14,11 @@
  */
 
 import {validMora} from '../shared/karaoke-fill.mjs';
-import { protectedLine, validateAnchors } from '../shared/review-anchors.mjs';
+import { protectedLine, validateAnchors, recordSources } from '../shared/review-anchors.mjs';
 import { editReading } from '../shared/reading-edits.mjs';
+import {importedCuesFor} from './subtitle-import.mjs';
 import { cleanText } from './domain.mjs';
-import { sameGenerationInput } from './generation.mjs';
+import { sameGenerationInput, sameImportedTiming } from './generation.mjs';
 import { DEFAULT_FILL_LEAD_MS, fillLeadMs, holdMs, leadInMs } from '../shared/timing.mjs';
 import { normalizeStyle, styleMissing } from '../shared/style.mjs';
 
@@ -52,6 +53,7 @@ export function requireCurrentGeneration(state, id) {
   if (!generation || generation.id !== id || generation.status === 'running' || !generation.lines.length)
     throw new Error('请等待生成完成后再进入校对');
   if (!sameGenerationInput(generation, state.video, state.text)) throw new Error('歌词或视频已改变，这份结果已过期，请重新生成');
+  if (!sameImportedTiming(generation,importedCuesFor(state))) throw new Error('导入时间轴已改变，请重新生成');
   return generation;
 }
 
@@ -78,13 +80,14 @@ export function openReview(state, id) {
     const migrated = existing.fillLeadMs === undefined || existing.leadInMs === undefined || existing.holdMs === undefined || existing.layout !== layout || existing.countdown !== countdown || existing.karaoke !== karaoke
       || styleMissing(existing) || existing.showRomaji === undefined || existing.showTranslation === undefined || existing.showChorus === undefined
       || existing.style?.frame === undefined || existing.style?.frameWidth === undefined || existing.style?.frameHeight === undefined;
-    return {...existing, fillLeadMs:fillLeadMs(existing.fillLeadMs), moraEnabled:existing.moraEnabled!==false, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
+    return {...existing, moraMode:existing.moraMode??'guarded', fillLeadMs:fillLeadMs(existing.fillLeadMs), moraEnabled:existing.moraEnabled!==false, leadInMs:leadInMs(existing.leadInMs), holdMs:holdMs(existing.holdMs), layout, countdown, karaoke, style, showRomaji, showTranslation, showChorus,
       revision:existing.revision+(migrated?1:0)};
   }
-  return {generationId:id, revision:0, fillLeadMs:DEFAULT_FILL_LEAD_MS, moraEnabled:true, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
+  return {generationId:id, revision:0, moraMode:generation.options?.moraMode??'guarded', fillLeadMs:DEFAULT_FILL_LEAD_MS, moraEnabled:true, mode:'ruby', layout:'pair', countdown:true, karaoke:true, leadInMs:leadInMs(),holdMs:holdMs(),
     style:normalizeStyle(), showRomaji:false, showTranslation:false, showChorus:false,
     audio:generation.artifacts.some(a=>a.name==='instrumental.wav') ? 'instrumental' : 'original',
     lines:generation.lines.map((l,i)=>({id:l.id, surface:l.surface, paragraphBreakBefore:!!l.paragraphBreakBefore, pairWithNext:i<generation.lines.length-1,
+      ...(l.translation ? {translation:l.translation} : {}),
       readings:(l.readings || []).map(r=>({start:r.start, end:r.end, reading:r.reading})),
       startUs:Number.isSafeInteger(l.timing?.startUs) ? l.timing.startUs : null,
       endUs:Number.isSafeInteger(l.timing?.endUs) ? l.timing.endUs : null, confirmed:false,
@@ -107,12 +110,13 @@ export function openReview(state, id) {
  * - 注音必须是平假名，范围落在字素边界，且从左到右不重叠。
  * - 选伴奏时必须真的生成过 instrumental.wav。
  */
-export function validateReview(state, input) {
+export function validateReview(state, input, source='manual') {
   const generation = requireCurrentGeneration(state, input?.generationId);
   if (!state.review || input.revision !== state.review.revision) throw new Error('校对版本已更新，请重新打开校对页');
   if (!['ruby','parentheses'].includes(input.mode) || !['original','instrumental'].includes(input.audio)) throw new Error('请选择有效的注音样式和音轨');
   if (input.layout !== undefined && !['single','pair'].includes(input.layout)) throw new Error('请选择单句居中或左右双句');
   if (input.countdown !== undefined && typeof input.countdown !== 'boolean') throw new Error('倒计时设置无效');
+  if (input.moraMode!==undefined && !['guarded','direct'].includes(input.moraMode)) throw new Error('音拍模式无效');
   if (input.moraEnabled !== undefined && typeof input.moraEnabled !== 'boolean') throw new Error('精细音拍设置无效');
   const layout = input.layout === 'single' ? 'single' : 'pair';
   const countdown = input.countdown !== false;
@@ -124,6 +128,7 @@ export function validateReview(state, input) {
   if (input.audio==='instrumental' && !generation.artifacts.some(a=>a.name==='instrumental.wav')) throw new Error('这次任务尚未生成伴奏');
   if (!Array.isArray(input.lines) || input.lines.length > 2000) throw new Error('校对最多支持 2000 行');
   validateAnchors(input.lines, state.video.metadata.durationUs, state.review.lines);
+  const previousById=new Map(state.review.lines.map(l=>[l.id,l]));
   const ids=new Set(), originalIds=new Set(generation.lines.map(l=>l.id));
   const lines = input.lines.map((line,i)=>{
     if (typeof line.id!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(line.id) || ids.has(line.id)) throw new Error('校对行 ID 无效或重复');
@@ -162,10 +167,10 @@ export function validateReview(state, input) {
     // A changed row cannot carry an old confirmation unless the caller explicitly
     // confirms the new values in the same save (the UI clears it on every edit).
     // confirmed 只认本次提交的 true；UI 在编辑时会清掉确认，避免「改了词还显示已确认」。
-    return value;
+    return recordSources(value,previousById.get(line.id),source);
   });
   if (lines.reduce((total,line)=>total+line.surface.length,0)>100000) throw new Error('歌词正文过长');
-  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,moraEnabled:input.moraEnabled!==false,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
+  return {generationId:generation.id,revision:input.revision+1,mode:input.mode,moraMode:input.moraMode??'guarded',moraEnabled:input.moraEnabled!==false,karaoke:input.karaoke!==false,layout,countdown,audio:input.audio,leadInMs:lead,holdMs:holdMs(input.holdMs),
     fillLeadMs:fillLeadMs(input.fillLeadMs===undefined?state.review.fillLeadMs:input.fillLeadMs),
     style, showRomaji:input.showRomaji===true, showTranslation:input.showTranslation===true, showChorus:input.showChorus===true, lines};
 }
@@ -228,14 +233,15 @@ function changedReadings(row, original = []) {
     ['start', 'end', 'reading'].some(key => span[key] !== row.readings[index][key]));
 }
 
-export function protectedReview(state) {
+export function protectedReview(state, keepSaved=false) {
   const generation = state.generation;
   if (!generation) return null;
   const review = state.review?.generationId === generation.id ? state.review : state.reviewHistory?.[generation.id];
   if (!review) return null;
   const byId = new Map(generation.lines.map(row => [row.id, row.readings || []]));
-  if (!review.lines.some(row => protectedLine(row) || changedReadings(row,byId.get(row.id)))) return null;
+  if (!(keepSaved && review.revision>0) && !review.lines.some(row => protectedLine(row) || changedReadings(row,byId.get(row.id)))) return null;
   if (!sameGenerationInput(generation, state.video, state.text)
+      || !sameImportedTiming(generation,importedCuesFor(state))
       || (generation.videoSha256 && generation.videoSha256 !== state.video.metadata.sha256))
     throw Object.assign(new Error('输入已改变，无法安全沿用已修改读音、确认或锁定的校对稿。请在桌面端核对后重新生成。'),
       {code:'PROTECTED_INPUT_CHANGED'});

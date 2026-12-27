@@ -18,3 +18,20 @@ test('lead-in defaults to 300ms and rejects out of bounds settings',()=>{
   assert.equal(leadInMs(),300);
   for(const value of [-1,1501,.5,true,'300'])assert.throws(()=>leadInMs(value));
 });
+
+import {timingHint} from '../shared/timing.mjs';
+
+test('flag unusually short imported lines without flagging a short response or punctuation',()=>{
+  const row={startUs:1000000,endUs:1300000};
+  assert.match(timingHint({...row,surface:'あいうえおか'}),/300 毫秒/);
+  assert.equal(timingHint({...row,surface:'あ、 い！！'}),'');
+  assert.equal(timingHint({...row,surface:'あいうえおか',endUs:2000000}),'');
+  assert.match(timingHint({...row,surface:'あいうえおか',endUs:23000000}),/间奏/);
+});
+
+test('a vocal gap hint is tied to the generated interval, even on a previously confirmed row',()=>{
+  const row={surface:'あい',startUs:8000000,endUs:10000000,confirmed:true};
+  const timing={...row,issues:['vocal-gap-review']};
+  assert.match(timingHint(row,timing),/持续人声/);
+  assert.equal(timingHint({...row,startUs:4000000},timing),'');
+});

@@ -7,7 +7,7 @@ function ensureEditable(line) {
   if (line.startLocked || line.endLocked) throw new Error('请先解锁并保存时间，再拆分、合并或删除本句');
 }
 
-const resetChecks = {confirmed:false,textConfirmed:false,readingsConfirmed:false,timingConfirmed:false};
+const resetChecks = {confirmationSources:undefined,confirmed:false,textConfirmed:false,readingsConfirmed:false,timingConfirmed:false};
 
 // All offsets are Unicode code points; a split may not bisect a grapheme or ruby.
 /**

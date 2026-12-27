@@ -20,6 +20,7 @@ Python 语法（本文件首次说明）：
 - `except (EngineError, ValueError, OSError)`：捕获这三类异常，转成给 UI 的短错误。
 """
 import argparse
+import unicodedata
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -111,13 +112,20 @@ def review_fill_moras(review):
                         line["startUs"], line["endUs"]]
             if json.loads(data["key"]) != expected:
                 continue
-            curves = data["curves"]
-            if not isinstance(curves, list) or len(curves) != len(groups(line, "ruby")):
+            curves = data["directCurves" if review.get("moraMode") == "direct" else "curves"]
+            units = groups(line, "ruby")
+            if not isinstance(curves, list) or len(curves) != len(units):
+                continue
+            count, stable = data["count"], data["stable"]
+            minimum = 0 if review.get("moraMode") == "direct" else 1
+            if (type(count) is not int or not 1 <= count <= 256 or type(stable) is not int or
+                    not minimum <= stable <= count or not count <= sum(map(len, curves)) <= count*2):
                 continue
             prev = (line["startUs"]+5000)//10000
             limit = (line["endUs"]+5000)//10000
-            for curve in curves:
-                if not isinstance(curve, list):
+            for curve, (text, _) in zip(curves, units):
+                if not isinstance(curve, list) or (not curve and any(
+                        not ch.isspace() and not unicodedata.category(ch).startswith("P") for ch in text)):
                     raise ValueError
                 for start, end, weight in curve:
                     if (not all(type(v) is int for v in (start, end, weight)) or

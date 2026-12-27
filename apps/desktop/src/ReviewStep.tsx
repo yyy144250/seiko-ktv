@@ -13,12 +13,12 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ReadingEvidence} from './ReadingEvidence';
 import {PreviewPlayer} from './PreviewPlayer';
 import {applyReadingChoice,canBatchAdopt,readingStatus,type ReadingChoice} from '../shared/reading-edits.mjs';
-import type {GeneratedLine,LayoutPreview,Review,ReviewLine,ReviewMedia,TimingProposal,ReadingReport,ReadingSummary,MoraReport} from './types';
-import {DEFAULT_FILL_LEAD_MS,displayRanges,fillLeadMs,holdMs,leadInMs} from '../shared/timing.mjs';
+import type {Workspace,GeneratedLine,LayoutPreview,Review,ReviewLine,ReviewMedia,TimingProposal,ReadingReport,ReadingSummary,MoraReport} from './types';
+import {DEFAULT_FILL_LEAD_MS,displayRanges,fillLeadMs,holdMs,leadInMs,timingHint} from '../shared/timing.mjs';
 import {countdownEligible,countdownOn,countdownState,effectiveFillLeadMs,karaokeOn,pairsWithNext,stageLayout,subtitleWindows,type SubtitleWindow} from '../shared/karaoke.mjs';
-import {applyTimingProposal,editLine,fixedTime} from '../shared/review-anchors.mjs';
+import {applyTimingProposal,confirmationLabel,editLine,fixedTime,previewVocalLocations} from '../shared/review-anchors.mjs';
 import {deleteLine,splitLine,mergeLine} from '../shared/review-edit.mjs';
-import {curveProgress,fillPlan,fillProgress,validMora} from '../shared/karaoke-fill.mjs';
+import {curveProgress,fillPlan,fillProgress,moraCurves} from '../shared/karaoke-fill.mjs';
 import {FONT_SIZE,linkedRubySize,cssColor,normalizeStyle,outputFrame,FRAME_PRESETS,BUNDLED_FONT} from '../shared/style.mjs';
 import {lineRomaji} from '../shared/romaji.mjs';
 import {issueLabel} from '../shared/lyric-compare.mjs';
@@ -48,8 +48,8 @@ function styleSummary(review:Review) {
  * karaoke 填色：把一句拆成注音组，再按播放进度从左到右裁剪高亮层。
  * `clipPath` 的 remaining 是尚未唱到的右侧百分比。
  */
-function SingingLine({line,mode,position,enabled}:{enabled:boolean;line:ReviewLine;mode:Review['mode'];position:number}) {
-  const {groups,windows}=useMemo(()=>fillPlan(line,enabled),[line,enabled]);
+function SingingLine({line,mode,position,enabled,moraMode}:{enabled:boolean;moraMode:Review['moraMode'];line:ReviewLine;mode:Review['mode'];position:number}) {
+  const {groups,windows}=useMemo(()=>fillPlan(line,enabled,moraMode),[line,enabled,moraMode]);
   return <>{groups.map(({text,reading},i)=>{
     const group={...line,surface:text,readings:reading?[{start:0,end:Array.from(text).length,reading}]:[]};
     const remaining=100*(1-fillProgress(windows[i],position*1e6));
@@ -72,6 +72,7 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
   onListen:(value:'original'|'instrumental'|'vocals')=>void;onVolume:(value:number)=>void;onMuted:(value:boolean)=>void;
 }) {
   const layout=stageLayout(review);
+  const translations=useMemo(()=>review.lines.filter(l=>l.translation?.trim()).length,[review.lines]);
   const style=normalizeStyle(review.style);
   const frame=outputFrame(style, videoWidth, videoHeight);
   const lead=leadInMs(review.leadInMs), hold=holdMs(review.holdMs), fill=fillLeadMs(review.fillLeadMs);
@@ -138,9 +139,13 @@ function StageControl({review,disabled,onChange,listen,media,volume,muted,positi
     <p className="help">字号按 1080p 换算，注音随正文缩放。使用{BUNDLED_FONT.name}。大字号可能换行，请保存后检查排版。</p>
     <div className="stage-toggles">
       <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.showRomaji} onChange={e=>onChange({...review,showRomaji:e.target.checked})}/>显示罗马字</label>
-      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.showTranslation} onChange={e=>onChange({...review,showTranslation:e.target.checked})}/>显示译文</label>
+      <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.showTranslation} onChange={e=>onChange({...review,showTranslation:e.target.checked})}/>显示译文 · {translations}/{review.lines.length} 句</label>
       <label className="checkbox"><input type="checkbox" disabled={disabled} checked={!!review.showChorus} onChange={e=>onChange({...review,showChorus:e.target.checked})}/>显示合唱行</label>
     </div>
+    {review.showTranslation&&<p className="help" role="status">
+      {translations?'仅显示已填写的译文。':'还没有译文。此开关不会自动翻译。可逐句填写，或在导入时使用原文和译文时间相同的双语 LRC。'}
+      <button className="text-button" type="button" disabled={disabled} onClick={()=>document.getElementById('review-translation')?.focus()}>编辑本句译文</button>
+    </p>}
     <p className="help">左右双句时左边是上一句、右边偏下一句。倒计时单独占一行，出现时歌词已经在画面上，方便提前准备。前奏至少两秒时，仅在全曲第一句开唱前显示圆点。</p>
   </section>;
 }
@@ -153,7 +158,7 @@ function LineView({line,mode,karaoke,position,review}:{line:ReviewLine;mode:Revi
     {review.showRomaji&&<small className="overlay-extra">{lineRomaji(line)}</small>}
     {review.showTranslation&&line.translation&&<small className="overlay-extra">{line.translation}</small>}
   </>;
-  if(karaoke&&line.startUs!==null&&line.endUs!==null)return <span><SingingLine enabled={review.moraEnabled!==false} line={line} mode={mode} position={position}/>{extra}</span>;
+  if(karaoke&&line.startUs!==null&&line.endUs!==null)return <span><SingingLine moraMode={review.moraMode} enabled={review.moraEnabled!==false} line={line} mode={mode} position={position}/>{extra}</span>;
   return <span><LyricRuby line={line} mode={mode}/>{extra}</span>;
 }
 
@@ -267,7 +272,8 @@ export function LyricRuby({line,mode}:{line:ReviewLine;mode:Review['mode']}) {
  * 校对主界面。`dirty` 表示本地 Review 与已保存快照不一致。
  * 编辑会把 `confirmed` 清掉，除非补丁显式带上 confirmed。
  */
-export function ReviewStep({generated,readingSummary,review,media,duration,videoWidth,videoHeight,busy,dirty,onChange,onSave,onContinue,onRefine,onCheckReadings,onAlignMora,progress,onCancel,engineLayout,layoutPending}: {
+export function ReviewStep({generated,savedReadingCheck,readingSummary,review,media,duration,videoWidth,videoHeight,busy,dirty,onChange,onSave,onContinue,onRefine,onCheckReadings,onAlignMora,progress,onCancel,engineLayout,layoutPending}: {
+  savedReadingCheck?:Workspace['reviewReadingCheck'];
   generated?:GeneratedLine[];readingSummary?:ReadingSummary;review:Review;media:ReviewMedia|null;duration:number;videoWidth?:number;videoHeight?:number;busy:boolean;dirty:boolean;
   onChange:(review:Review)=>void;onSave:()=>void;onContinue:()=>void;
   onAlignMora:()=>Promise<MoraReport|null>;progress:string;onCancel:()=>void;
@@ -279,7 +285,10 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   const [wide,setWide]=useState(false);
   const [aligning,setAligning]=useState(false);
   const [moraMessage,setMoraMessage]=useState('');
-  const moraCount=useMemo(()=>review.lines.filter(l=>l.mora&&validMora(l)).length,[review.lines]);
+  const direct=review.moraMode==='direct';
+  const moraOn=review.moraEnabled!==false;
+  const moraCount=useMemo(()=>review.lines.filter(l=>l.mora&&moraCurves(l,review.moraMode)).length,[review.lines,review.moraMode]);
+  const needsDirect=direct&&moraOn&&!moraCount&&review.lines.some(l=>l.mora?.curves);
   async function calculateMora(){
     setAligning(true);setMoraMessage('');
     try{
@@ -311,14 +320,20 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
   const [frameReady,setFrameReady]=useState(false),[buffering,setBuffering]=useState(true);
   const [volume,setVolume]=useState(1),[muted,setMuted]=useState(false);
   const [cursor,setCursor]=useState(0),[editError,setEditError]=useState('');
-  const [proposal,setProposal]=useState<{base:Review;next:Review}|null>(null);
-  const [readingPass,setReadingPass]=useState<{base:Review;report:ReadingReport}|null>(null);
+  const [proposal,setProposal]=useState<{base:Review;next:Review;located?:boolean}|null>(null);
+  const [readingPass,setReadingPass]=useState<{base:Review;report:ReadingReport}|null>(()=>
+    savedReadingCheck?.generationId===review.generationId && savedReadingCheck.revision===review.revision
+      ? {base:review,report:savedReadingCheck.report} : null);
   const [rangeEnd,setRangeEnd]=useState('');
   const [span,setSpan]=useState<{start:number;end:number}|null>(null),[reading,setReading]=useState('');
   const [onlyIssues,setOnlyIssues]=useState(false);
   const video=useRef<HTMLVideoElement>(null),audio=useRef<HTMLAudioElement>(null),textArea=useRef<HTMLTextAreaElement>(null);
   const index=Math.min(selected,Math.max(0,review.lines.length-1));
   const line=review.lines[index],issues=timeIssues(review,duration);
+  const timingHints=useMemo(()=>{
+    const timings=new Map(generated?.map(l=>[l.id,l.timing]));
+    return review.lines.map(l=>timingHint(l,timings.get(l.id)));
+  },[review.lines,generated]);
   const warnings=useMemo(()=>new Map(generated?.map(l=>[l.id,(l.timing?.issues||[]).filter(code=>code!=='alignment-needs-review').map(issueLabel).join(' · ')])),[generated]);
   const audible=listen==='original'?undefined:media?.[listen];
   const ranges=useMemo(()=>displayRanges(review.lines,review.leadInMs),[review.lines,review.leadInMs]);
@@ -331,8 +346,10 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
     try { setProposal({base:review,next:applyTimingProposal(review,value,duration)}); }
     catch(error) { setEditError((error as Error).message); }
   }
+  const locatedPreview=useMemo(()=>previewVocalLocations(review,generated??[],duration),[review,generated,duration]);
   const preview=proposal?.base===review ? proposal.next : null;
   // 保存只会推进 revision。每条候选仍需匹配原句、起止时间和当前读音。
+  const [checkError,setCheckError]=useState('');
   const checked=readingPass?.base.generationId===review.generationId?readingPass:null;
   const coverage=checked?.report??(readingSummary&&'checked' in readingSummary?readingSummary:null);
   const checkedIds=useMemo(()=>new Set(coverage?.checkedIds),[coverage]);
@@ -352,12 +369,13 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
     }).sort((a,b)=>Number(!!a.change.retain)-Number(!!b.change.retain));
   },[review,generated,checked]);
   async function checkKana(){
-    const report=await onCheckReadings();
-    if(!report)return;
-    // 复核会跳过已确认的句子，保留这些句子上仍然有效的候选供手动改选。
-    const heard=new Set(report.checkedIds);
-    const previous=readingDiffs.filter(d=>d.protected&&!heard.has(d.change.id)).map(d=>d.change);
-    setReadingPass({base:review,report:{...report,changes:[...report.changes,...previous]}});
+    setCheckError('');
+    try{
+      const report=await onCheckReadings();
+      if(report)setReadingPass({base:review,report});
+    }catch(error){
+      setCheckError(error instanceof Error?error.message:'核对未完成，请重试。');
+    }
   }
   function applyKana(choice:ReadingChoice){
     const next=applyReadingChoice(review.lines,choice);
@@ -448,7 +466,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
     window.addEventListener('keydown',keydown);
     return ()=>window.removeEventListener('keydown',keydown);
   });
-  const fillSource=useMemo(()=>line&&fillPlan(line,review.moraEnabled!==false).source,[line,review.moraEnabled]);
+  const fillSource=useMemo(()=>line&&fillPlan(line,moraOn,review.moraMode).source,[line,moraOn,review.moraMode]);
   if(!line)return <section className="editor-panel"><h1>歌词已全部删除</h1><p>可以撤销恢复内容，或保存这份空白校对草稿。</p><button disabled={!undo.length||busy} onClick={undoEdit}>撤销修改</button><button disabled={!redo.length||busy} onClick={redoEdit}>重做</button><button disabled={!dirty||busy} onClick={onSave}>保存校对</button></section>;
   const timingWindow=windows.find(w=>w.indexes.includes(index));
   const actualFill=effectiveFillLeadMs(line,timingWindow,review.fillLeadMs);
@@ -486,15 +504,26 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
             {!layoutPending&&!engineLayout&&<p className="help">保存校对且时间有效后，预览会切换到与成片一致的引擎排版。</p>}
             <div className="mora-panel">
               <div className="field-row">
-                {moraCount ? <label className="checkbox"><input type="checkbox" checked={review.moraEnabled!==false}
-                  disabled={busy} onChange={e=>{remember();onChange({...review,moraEnabled:e.target.checked});}}/>
-                  精细音拍 · {moraCount}/{review.lines.length} 句</label> : <strong>精细音拍对齐</strong>}
+                <label className="stage-field">变色依据
+                  <select disabled={busy} value={moraOn?(review.moraMode??'guarded'):'words'}
+                    onChange={e=>{
+                      const mode=e.target.value;
+                      remember();setMoraMessage('');
+                      onChange({...review,moraEnabled:mode!=='words',moraMode:mode==='words'?review.moraMode:mode==='direct'?'direct':'guarded'});
+                    }}>
+                    <option value="guarded">稳健音拍（默认）</option>
+                    <option value="direct">直接用 SOFA</option>
+                    <option value="words">词时间 / 读音估算</option>
+                  </select>
+                </label>
                 {aligning?<button type="button" onClick={onCancel}>取消计算</button>:
                   <button type="button" disabled={busy||dirty} onClick={()=>void calculateMora()}>{moraCount?'重新计算音拍':'计算音拍'}</button>}
               </div>
-              <p className="help" role="status">{aligning?progress:dirty?'请保存后再重算。可先试听或撤销修改。':
-                moraMessage||'只调整变色速度，保留原歌词、读音、句子时间和伴奏。需安装 SOFA。'}</p>
-              {!karaokeOn(review)&&!!moraCount&&<p className="help">开启「渐进变色」后可查看音拍效果。</p>}
+              {moraOn&&<p className="help">{direct?'直接采用 SOFA 测得的起止时间，不平滑音拍。':'稳健模式保留稳定起点，其余音拍沿用原节奏。'}
+                已有 {moraCount}/{review.lines.length} 句可用。缺少音拍时优先按词时间变色，再按读音长度估算。</p>}
+              <p className="help" role="status">{aligning?progress:dirty?'保存后即可计算音拍。':
+                moraMessage||(needsDirect?'当前稿没有直接音拍，请点击「计算音拍」。':'计算需安装 SOFA，只影响变色，不改歌词和句子时间。')}</p>
+              {!karaokeOn(review)&&<p className="help">开启「渐进变色」后可查看变色效果。</p>}
             </div>
             <StageControl review={review} disabled={busy} onChange={onChange} listen={listen} media={media} volume={volume} muted={muted} position={position} videoWidth={videoWidth} videoHeight={videoHeight}
               onListen={value=>{setListen(value);setPlayError('');}} onVolume={setVolume} onMuted={setMuted}/>
@@ -508,12 +537,18 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
           <section className="kana-check" hidden={wide&&tool!=='readings'}>
             <div className="field-row"><strong>平假名核对</strong>
               <button disabled={busy||dirty} onClick={()=>void checkKana()}>按音频核对平假名</button></div>
+            {checkError&&<p role="alert">{checkError}</p>}
             <p className="help" role="status">{coverage
-              ? (checked?'本次':'生成时')+'已听取 '+coverage.checked+' 句，当前已采用 '+readingDiffs.filter(d=>d.applied).length+' 处读音修改。'
-              : readingSummary&&'error' in readingSummary?'生成时核对失败，已保留词典读音。':'使用本地模型听取已有时间的句子。'}
+              ? (checked?'上次核对':'生成时')+'已听取 '+coverage.checked+' / '+review.lines.length+' 句，当前已采用 '+readingDiffs.filter(d=>d.applied).length+' 处候选。'
+              : readingSummary&&'error' in readingSummary?'上次生成时未完成核对，可在这里重试。':''}
+              手动核对包含已确认的句子，只提供候选。
               {dirty&&'保存后可重新核对。'}
               {readingDiffs.some(d=>d.protected)&&'批量采用会跳过已确认的读音。单独改用或还原后，请重新确认该句读音。'}</p>
-            {coverage&&!readingDiffs.length&&<p className="help">{coverage.checked?'未找到能可靠定位的读音差异，仍请听音确认。':'没有可核对的日语注音，请检查演唱时间与确认状态。'}</p>}
+            {coverage&&checkedIds.size<review.lines.length&&<details className="help">
+              <summary>查看未听取的句子</summary>
+              第 {review.lines.flatMap((line,i)=>checkedIds.has(line.id)?[]:[i+1]).join('、')} 句。请检查演唱时间、注音和单词锁定状态。
+            </details>}
+            {coverage&&!readingDiffs.length&&<p className="help">{coverage.checked?'未找到能可靠定位的读音差异，仍请听音确认。':'没有可核对的日语注音，请检查演唱时间和注音。'}</p>}
             {strongChanges.length>0&&<button disabled={busy} onClick={()=>applyKana({kind:'batch',changes:strongChanges})}>采用 {strongChanges.length} 处高可信候选</button>}
             {!!readingDiffs.length&&<div className="kana-diffs">{readingDiffs.map(({change:c,index:i,applied,protected:locked})=>
               <div key={c.id+'-'+c.start}>
@@ -529,14 +564,14 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
           </section>
           <div hidden={wide&&tool!=='timeline'}>
             <div className="field-row"><strong>歌词列表 · {review.lines.filter(l=>l.confirmed).length}/{review.lines.length} 已确认</strong><label className="checkbox"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/>仅待处理</label></div>
-            <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||(!l.confirmed?(warnings.get(l.id)||'待确认'):'已确认')}{checkedIds.has(l.id)&&(checked?' · 本次已听取':' · 生成时已听取')}</small></div></button>)}</div>
+            <div className="review-line-list">{review.lines.map((l,i)=>(!onlyIssues||!l.confirmed||issues[i]||timingHints[i])&&<button className={i===selected?'selected':''} key={l.id} onClick={()=>select(i)}><span>{i+1}</span><div>{l.surface}<small>{issues[i]||timingHints[i]||(!l.confirmed?(warnings.get(l.id)||'待确认'):confirmationLabel(l))}{checkedIds.has(l.id)&&(checked?' · 上次已听取':' · 生成时已听取')}</small></div></button>)}</div>
           </div>
         </section>
       </div>
       <section className="editor-panel line-inspector">
         <div className="field-row"><h2>第 {index+1} 句</h2><div><button disabled={!index} onClick={()=>select(index-1)}>上一句</button><button disabled={index===review.lines.length-1} onClick={()=>select(index+1)}>下一句</button></div></div>
         {karaokeOn(review)&&line.startUs!==null&&line.endUs!==null&&<p className="help">
-          {fillSource==='mora'?'精细音拍 · '+line.mora!.count+' 拍，'+line.mora!.stable+' 个稳定起点。':fillSource==='words'?'本句按对齐词时间变色，词内进度按文字位置估算。':'本句没有可匹配的词时间，按读音长度估算变色进度。'}
+          {fillSource==='direct'?'直接用 SOFA · '+line.mora!.count+' 拍。':fillSource==='mora'?'稳健音拍 · '+line.mora!.count+' 拍，'+line.mora!.stable+' 个稳定起点。':fillSource==='words'?'本句按对齐词时间变色，词内进度按文字位置估算。':'本句没有可匹配的词时间，按读音长度估算变色进度。'}
           {timingWindow&&<>本句{fillTimingLabel(actualFill)}。{actualFill!==fillLeadMs(review.fillLeadMs)&&
             (actualFill>fillLeadMs(review.fillLeadMs)?'句尾可用的停留时间不足，已缩短延后时间。':'受字幕出现时间限制，已缩短提前时间。')}</>}
         </p>}
@@ -567,7 +602,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
             })}
           </div>
           <p className="help">本句演唱从 {seconds(line.startUs)} 到 {seconds(line.endUs)}。{ranges[index].limited?'为保留上一句的结束时间，本句提前量已缩短。':''}</p>
-          {issues[index]&&<p className="warning">{issues[index]}</p>}
+          {(issues[index]||timingHints[index])&&<p className="warning">{issues[index]||timingHints[index]}</p>}
           <div className="review-controls">
             <label>从第 {index+1} 句到 <select value={rangeEnd||line.id} onChange={e=>setRangeEnd(e.target.value)}>
               {review.lines.slice(index).map((item,k)=><option key={item.id} value={item.id}>第 {index+k+1} 句</option>)}
@@ -577,16 +612,18 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
             <button disabled={dirty||busy} onClick={()=>void proposeTimes(review.lines[0].id,review.lines.at(-1)!.id)}>校准全曲未锁定时间</button>
           </div>
           <p className="help">先保存校对。重算会跳过已确认的时间，单独锁定的起点或终点也会保留。</p>
+          {locatedPreview && !preview && <button disabled={busy} onClick={()=>setProposal({base:review,next:locatedPreview,located:true})}>预览全曲定位候选</button>}
           {preview&&<div className="timing-preview">
+            {proposal?.located && <p className="warning">应用后会更新下列句子的时间和逐词变色，并取消这些句子的时间确认。保留原文、读音、锁定和手动改过的时间。</p>}
             <strong>校准预览 · {preview.lines.filter((l,i)=>l!==review.lines[i]).length} 句</strong>
             <ol>{preview.lines.map((next,i)=>next===review.lines[i]?null:<li key={next.id}>
               <strong>第 {i+1} 句</strong> {next.surface}<br/>
               {seconds(review.lines[i].startUs)} – {seconds(review.lines[i].endUs)} → {seconds(next.startUs)} – {seconds(next.endUs)}
             </li>)}</ol>
-            <button onClick={()=>{remember();onChange(preview);setProposal(null);}}>应用时间候选</button>
+            <button onClick={()=>{remember();onChange(preview);setProposal(null);}}>{proposal?.located?'采用全曲定位并重新核对':'应用时间候选'}</button>
             <button onClick={()=>setProposal(null)}>暂不使用</button>
           </div>}
-          <label className="label" htmlFor="review-translation">译文 <span>选填</span></label><input id="review-translation" value={line.translation||''} onChange={e=>edit({translation:e.target.value})}/>
+          <label className="label" htmlFor="review-translation">译文 <span>选填</span></label><input id="review-translation" placeholder="输入本句译文，勾选「显示译文」后显示" value={line.translation||''} onChange={e=>edit({translation:e.target.value})}/>
           <label className="label" htmlFor="review-chorus">合唱 / 另一声部 <span>选填</span></label><input id="review-chorus" lang="ja" value={line.chorus||''} onChange={e=>edit({chorus:e.target.value})}/>
           <label className="label" htmlFor="review-romaji">罗马字覆盖 <span>选填，留空则按读音生成</span></label><input id="review-romaji" value={line.romaji||''} onChange={e=>edit({romaji:e.target.value})}/>
           <h3>汉字读音</h3>{line.readings.map((r,i)=><div className="reading-row" key={i}><span>{Array.from(line.surface).slice(r.start,r.end).join('')}</span><input aria-label={`读音 ${i+1}`} value={r.reading} onChange={e=>edit({readings:line.readings.map((x,j)=>j===i?{...x,reading:e.target.value}:x)})}/><button onClick={()=>edit({readings:line.readings.filter((_,j)=>j!==i)})}>移除</button></div>)}
@@ -596,7 +633,7 @@ export function ReviewStep({generated,readingSummary,review,media,duration,video
             {(['textConfirmed','readingsConfirmed','timingConfirmed'] as const).map((flag,i)=>
               <label key={flag} className="checkbox"><input type="checkbox" checked={!!(line.confirmed||line[flag])}
                 disabled={flag==='timingConfirmed'&&!!issues[index]&&!line[flag]&&!line.confirmed}
-                onChange={e=>edit({[flag]:e.target.checked})}/>{['正文','读音','时间'][i]}已确认</label>)}
+                onChange={e=>edit({[flag]:e.target.checked})}/>{['正文','读音','时间'][i]}{line.confirmed||line[flag]?' · '+confirmationLabel(line,flag):'已确认'}</label>)}
           </div>
           <label className="checkbox"><input type="checkbox" checked={!!line.confirmed} disabled={!!issues[index]&&!line.confirmed} onChange={e=>edit({confirmed:e.target.checked})}/>这句歌词、读音与时间已校对</label>
         </fieldset>

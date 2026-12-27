@@ -160,3 +160,27 @@ test('a corrected shared window can join a previously drifted ending across alig
   next.lines[3].timing.issues=['unmatched-lyric'];
   assert.deepEqual(rebaseReview(snapshot,next).lines.map(l=>l.startUs),[0,1000000,2000000,3000000]);
 });
+
+import {previewVocalLocations} from '../shared/review-anchors.mjs';
+
+test('old confirmed imports have an explicit timing preview, preserving manual edits and locks',()=>{
+  const state=stateWithReview(),{review,generation}=state;
+  review.lines.forEach(l=>l.confirmed=true);
+  review.lines[1].startLocked=true;
+  review.lines[2].endUs-=100000;
+  review.lines[3].surface='改';
+  const located=generation.lines.map(l=>({...l,timing:{...l.timing,valid:true,startUs:l.timing.startUs+100000,
+    location:{original:l.timing},words:[{text:l.surface,startUs:l.timing.startUs+100000,endUs:l.timing.endUs}]}}));
+  const next=previewVocalLocations(review,located,4000000);
+  assert.equal(next.lines[0].startUs,100000);
+  assert.equal(next.lines[0].confirmed,false);
+  assert.equal(next.lines[0].readingsConfirmed,true);
+  assert.equal(next.lines[0].textConfirmed,true);
+  assert.equal(next.lines[0].timingConfirmed,false);
+  assert.equal(review.lines[0].startUs,0);
+  assert.equal(review.lines[0].confirmed,true);
+  for(let i=1;i<4;i++)assert.equal(next.lines[i],review.lines[i]);
+  assert.equal(previewVocalLocations(next,located,4000000),null);
+  located[0].timing.endUs=1100000;
+  assert.equal(previewVocalLocations(review,located,4000000),null);
+});

@@ -121,3 +121,64 @@ def test_model_install_rejects_corruption_and_keeps_previous_file(tmp_path, monk
     download(weights)
     assert model.installed(tmp_path)
     assert list(path.parent.iterdir()) == [path]
+
+
+def test_direct_moras_use_one_complete_crop_and_do_not_reuse_guarded_curves():
+    import json
+    from scripts.align_mora import timing_proposal
+    from scripts.export_review import review_fill_moras, review_overlays
+
+    line = dict(id="a", surface="あい", startUs=0, endUs=2000000, readings=[], translation="译文")
+    rows = [dict(group=i, lastGroup=i, kana=k, fallback="裁剪敏感",
+                 tightStartUs=i*1000000, tightEndUs=i*1000000+500000,
+                 startUs=i*1000000, endUs=i*1000000+600000,
+                 repeatStartUs=i*1000000, repeatEndUs=i*1000000+700000)
+            for i, k in enumerate("あい")]
+    rows[1]["tightEndUs"] = 1000100
+    data = timing_proposal(line, rows)
+    assert data["directCurves"] == [[[0, 60, 1]], [[100, 160, 1]]]
+    line["mora"] = dict(data, key=json.dumps(["あい", [], 0, 2000000]))
+    review = dict(lines=[line], moraMode="direct", showTranslation=True)
+    assert review_fill_moras(review) == {"a": data["directCurves"]}
+    assert review_overlays(review) == {"a": {"translation": "译文"}}
+    assert not review_fill_moras(dict(review, moraMode="guarded"))
+    assert not review_fill_moras(dict(review, moraEnabled=False))
+    assert not review_overlays(dict(review, showTranslation=False))
+    line["endUs"] -= 1
+    assert not review_fill_moras(review)
+
+
+def test_sofa_phrase_cut_respects_words_reading_ranges_and_pause(monkeypatch):
+    from scripts.align_mora import align_phrases, split_phrases
+    from kana_engine import sofa
+    line = dict(id="a", surface="あい山", startUs=0, endUs=2000000,
+                readings=[dict(start=2, end=3, reading="やま")],
+                words=[dict(text="あい", startUs=0, endUs=700000),
+                       dict(text="山", startUs=1400000, endUs=2000000)])
+    first, second = split_phrases(line)
+    assert first["readings"] == [] and second["readings"][0]["start"] == 0
+    assert first["endUs"] == 700000 and second["startUs"] == 1400000
+    assert len(split_phrases(dict(line, readings=[dict(start=1, end=3, reading="いやま")]))) == 1
+
+    def infer(model, audio, part, tagger):
+        a, b = part["startUs"], part["endUs"]
+        return {"moras": [dict(group=i, lastGroup=i, kana=k, fallback=None,
+                               safeStartUs=a, safeEndUs=b, tightStartUs=a, tightEndUs=b)
+                          for i, k, a, b in [(0, "あ", a, 300000), (1, "い", 300000, b)]
+                          ] if a == 0 else [dict(group=0, lastGroup=0, kana="やま", fallback=None,
+                                                 safeStartUs=a, safeEndUs=b, tightStartUs=a, tightEndUs=b)]}
+
+    monkeypatch.setattr(sofa, "compare_crops", infer)
+    proposal = align_phrases(None, None, line, None)
+    assert proposal["directCurves"] == proposal["curves"] == [[[0, 30, 1]], [[30, 70, 1]], [[140, 200, 2]]]
+
+
+def test_rounding_short_direct_mora_never_borrows_a_neighbours_tick():
+    from scripts.align_mora import curves
+    line = dict(surface="あい", readings=[], startUs=0, endUs=1000000)
+    rows = [dict(group=0, lastGroup=0, kana="あ", startUs=0, endUs=990000),
+            dict(group=1, lastGroup=1, kana="い", startUs=996000, endUs=999000)]
+    assert curves(line, rows, ("startUs", "endUs"), round_short=True) == [[[0, 99, 1]], [[99, 100, 1]]]
+    rows[0]["endUs"] = 996000
+    with pytest.raises(ValueError):
+        curves(line, rows, ("startUs", "endUs"), round_short=True)

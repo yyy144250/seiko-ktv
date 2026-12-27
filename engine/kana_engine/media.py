@@ -162,6 +162,15 @@ def inspect_video(path, on_progress=None):
         "rotationDegrees": 0, "colorSpace": "sdr"}, info
 
 
+def timeline_audio_filter(timeline):
+    origin = timeline["originPtsUs"]/1e6
+    duration = timeline["durationUs"]/1e6
+    # asetpts 把 PTS 减去 origin，使音频与平移后的视频共用 0 起点；
+    # aresample first_pts=0 把重采样后的第一采样对齐到 0；
+    # apad + atrim 把长度补齐或裁到工程 duration，避免音画尾差。
+    return f"asetpts=PTS-({origin:.6f})/TB,aresample=48000:first_pts=0,apad,atrim=end={duration:.6f}"
+
+
 def normalized_audio(source, target, timeline, audio_index):
     """按工程时间轴抽出并归一化音频：48 kHz、立体声、PCM s16le。
 
@@ -174,12 +183,7 @@ def normalized_audio(source, target, timeline, audio_index):
     输出：无。写出 target。
     失败：ffmpeg 失败抛 `MEDIA_FAILED` / `PROCESS_TIMEOUT`。
     """
-    origin = timeline["originPtsUs"]/1e6
-    duration = timeline["durationUs"]/1e6
-    # asetpts 把 PTS 减去 origin，使音频与平移后的视频共用 0 起点；
-    # aresample first_pts=0 把重采样后的第一采样对齐到 0；
-    # apad + atrim 把长度补齐或裁到工程 duration，避免音画尾差。
-    filters = f"asetpts=PTS-({origin:.6f})/TB,aresample=48000:first_pts=0,apad,atrim=end={duration:.6f}"
+    filters = timeline_audio_filter(timeline)
     run([executable("ffmpeg"), "-v", "error", "-nostdin", "-n", "-copyts", "-i", str(source), "-map", f"0:{audio_index}", "-af", filters, "-ac", "2", "-c:a", "pcm_s16le", str(target)])
 
 

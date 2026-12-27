@@ -41,7 +41,7 @@ import { requestModel } from './model-client.mjs';
 import {planRange, applyTimingProposal} from '../shared/review-anchors.mjs';
 import { openReview, validateReview, requireExportable, requireCurrentGeneration, protectedReview, publishReview } from './review.mjs';
 import { fileResponse } from './media-stream.mjs';
-import { parseSubtitles } from './subtitle-import.mjs';
+import { importedCuesFor, lyricDraft, parseSubtitles } from './subtitle-import.mjs';
 import {writeWorkspace,temporaryCache} from './workspace-files.mjs';
 
 import {initialize,checkLibrary,projectFolder,createSong,blank,readSong,saveSong,listSongs,listFolders,projectName,createFolder,renameFolder,moveSong,collectionPath,collectionOf} from './library.mjs';
@@ -96,7 +96,7 @@ let taskGate = Promise.resolve(), agentFinished = Promise.resolve();
 const publicState = () => ({...state, songs:undefined,  reviewHistory:undefined,
   video: state.video ? {id: state.video.id, name: state.video.name, metadata: state.video.metadata, missing: !existsSync(state.video.path)} : null,
   importedInstrumental: state.importedInstrumental ? {name: state.importedInstrumental.name, durationUs: state.importedInstrumental.durationUs, sha256: state.importedInstrumental.sha256} : null,
-  profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation),
+  profiles: state.profiles.map(publicProfile), generation: publicGeneration(state.generation,state),
   exportRecord: state.exportRecord ? {generationId:state.exportRecord.generationId,revision:state.exportRecord.revision,name:path.basename(state.exportRecord.path)} : null});
 
 async function freezeSnapshot() {
@@ -492,9 +492,9 @@ handle('models:install', input=>task(async signal=>{
 handle('draft:save', input => transaction(() => {
   if (input.revision !== state.revision) throw new Error('工作区已更新，请重新载入后再保存');
   delete state.recoveredFromBackup;
-  state.text = cleanText(input.text); state.title = cleanText(input.title, 300);
+  state.title = cleanText(input.title, 300);
   state.source = ['paste', 'model', 'asr','website'].includes(input.source) ? input.source : 'paste';
-  if(state.importedSubtitles?.text!==state.text)state.importedSubtitles=null;
+  Object.assign(state,lyricDraft(input.text,state.source,state.video,state.importedSubtitles));
   state.revision += 1;
   return publicState();
 }));
@@ -627,8 +627,7 @@ handle('video:inspect', () => task(async signal => {
 handle('generation:preflight', input => {
   if (!state.video?.metadata || input.videoId !== state.video.id || input.revision !== state.revision)
     throw new Error('项目已变化，请重新检查素材和歌词');
-  const importedCues = state.importedSubtitles?.videoId === state.video.id && state.importedSubtitles.text === state.text
-    ? state.importedSubtitles.cues : undefined;
+  const importedCues = importedCuesFor(state);
   return createGenerationPreflight({root, signal: AbortSignal.timeout(30000)})({
     storage, video: state.video, options: input.options, importedCues, importedInstrumental: state.importedInstrumental,
   });
@@ -640,14 +639,14 @@ handle('generation:preflight', input => {
 handle('generation:start', input => task(async signal => {
   if (!state.video || input.videoId !== state.video.id || input.revision !== state.revision || cleanText(input.text) !== state.text) throw new Error('素材或歌词已变化，请保存当前草稿后再生成');
   const options = generationOptions(input.options);
-  const importedCues=state.importedSubtitles?.videoId===state.video.id && state.importedSubtitles.text===state.text ? state.importedSubtitles.cues : undefined;
+  const importedCues = importedCuesFor(state);
   const {missing}=await createGenerationPreflight({root,signal})({
     storage,video:state.video,options,importedCues,importedInstrumental:state.importedInstrumental,
   });
   if(missing.length)await ensureModels(missing.map(m=>m.id),signal);
   if(input.videoId !== state.video?.id || input.revision !== state.revision)throw new Error('素材或歌词已变化，请重新生成');
   let snapshot;
-  try { snapshot = protectedReview(state); }
+  try { snapshot = protectedReview(state,options.vocalLocation); }
   catch (error) {
     if (error.code !== 'PROTECTED_INPUT_CHANGED') throw error;
     const answer = await dialog.showMessageBox(window, {type:'warning', defaultId:0, cancelId:0,
@@ -789,8 +788,10 @@ async function reviewAudioTask(input, signal, readingsOnly) {
   let result;
   if (readingsOnly) {
     progress('正在按演唱时间核对平假名…');
-    const originalAudio=generation.artifacts.some(a=>a.name==='vocals.wav') ? video.path : undefined;
-    result = await checkAudioReadings({lines:review.lines, directory, audio, originalAudio, model:generation.options.model,
+    const preparedMix=path.join(storage,'generations',generation.id,'prepared/audio.wav');
+    const originalAudio=generation.artifacts.some(a=>a.name==='vocals.wav')
+      ? (existsSync(preparedMix) ? preparedMix : video.path) : undefined;
+    result = await checkAudioReadings({lines:review.lines, includeConfirmed:true, directory, audio, originalAudio, model:generation.options.model,
       signal, runPython, onProgress:update=>progress(update.message)});
   } else {
     const request=path.join(directory,'request.json');
@@ -803,7 +804,13 @@ async function reviewAudioTask(input, signal, readingsOnly) {
       state.review.revision !== input.revision || await hashFile(video.path,signal) !== video.metadata.sha256)
     throw new Error('校对稿或视频已变化，请重新校准');
   signal.throwIfAborted();
-  if (readingsOnly) return result;
+  if (readingsOnly) return transaction(()=>{
+    signal.throwIfAborted();
+    if (state.video !== video || state.review !== review || state.generation !== generation ||
+        review.revision !== input.revision) throw new Error('校对稿或视频已变化，请重新核对');
+    state.reviewReadingCheck={generationId:generation.id,revision:review.revision,report:result};
+    return result;
+  });
   const proposal = {generationId:generation.id, revision:review.revision, firstId, lastId, cues:result};
   applyTimingProposal(review, proposal, duration);
   return proposal;
@@ -817,7 +824,7 @@ handle('review:mora', input=>task(async signal=>{
   if(await hashFile(video.path,signal)!==video.metadata.sha256) throw new Error('视频已变化，请重新检测素材');
   const directory=path.join(storage,'refinements',randomUUID());
   await mkdir(directory,{recursive:true});
-  const result=await moraProposal({root,storage,video,generation,directory,lines:review.lines,
+  const result=await moraProposal({root,storage,video,generation,directory,lines:review.lines,mode:review.moraMode,
     signal,runPython,onProgress:update=>progress(update.message)});
   if (await hashFile(video.path,signal)!==video.metadata.sha256 || state.video!==video ||
       state.generation!==generation || state.review!==review || review.revision!==input.revision)

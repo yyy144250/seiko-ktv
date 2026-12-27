@@ -135,3 +135,15 @@ test('partial timing protection blocks batch even in a revision-zero snapshot',a
   assert.equal(result.summary.length,5);
   assert.ok(result.summary.every(item=>item.status==='skipped'));
 });
+
+test('refined LRC timing is current until the imported timestamps change',async t=>{
+  const {add,batch,text}=await fixture(t);
+  const cues=[{surface:text,lrc:true,startUs:0,endUs:2000000}];
+  for(const changed of [false,true])await add('lrc-'+changed,'needs-review',generation=>({
+    generation:{...generation,importedTimingDigest:textDigest(JSON.stringify(cues)),lines:[{surface:text,timing:{startUs:100000,endUs:1700000}}]},
+    importedSubtitles:{text,format:'lrc',videoId:'video',cues:changed?[{...cues[0],endUs:3000000}]:cues}
+  }));
+  const result=await batch();
+  assert.equal(result.summary[0].status,'skipped');
+  assert.equal(result.generated,1);
+});

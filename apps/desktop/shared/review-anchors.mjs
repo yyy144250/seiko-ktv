@@ -1,9 +1,39 @@
 /** Both renderer and main process use the same anchor and proposal rules. */
+import {validMora} from './karaoke-fill.mjs';
+
 const checks = ['textConfirmed', 'readingsConfirmed', 'timingConfirmed'];
 const locks = ['startLocked', 'endLocked'];
 
 export const fixedTime = line => Boolean(line.confirmed || line.timingConfirmed || (line.startLocked && line.endLocked));
 export const protectedLine = line => Boolean(line.confirmed || [...checks, ...locks].some(key => line[key]));
+
+// Save provenance per check. Unknown legacy confirmations stay unattributed.
+// Only the caller of the trusted save path can name the new source.
+const fields = {
+  textConfirmed:['surface','translation','chorus','romaji'],
+  readingsConfirmed:['surface','readings'],
+  timingConfirmed:['surface','startUs','endUs']
+};
+export function recordSources(next, old, source) {
+  const sources = {};
+  for (const key of checks) {
+    if (!next.confirmed && !next[key]) continue;
+    const unchanged = (old?.confirmed || old?.[key]) &&
+      fields[key].every(k=>JSON.stringify(old[k])===JSON.stringify(next[k]));
+    const origin = unchanged ? old.confirmationSources?.[key] : source;
+    if (origin==='manual' || origin==='automation') sources[key]=origin;
+  }
+  if (Object.keys(sources).length) next.confirmationSources=sources;
+  else delete next.confirmationSources;
+  return next;
+}
+
+export function confirmationLabel(line, field) {
+  const origins=new Set((field?[field]:checks).map(k=>line.confirmationSources?.[k]));
+  if (origins.size>1) return '多种来源';
+  const [source]=origins;
+  return source==='manual'?'手动确认':source==='automation'?'工具确认':'已确认（来源未知）';
+}
 
 export function editLine(line, patch) {
   for (const edge of ['start', 'end']) {
@@ -24,7 +54,7 @@ export function editLine(line, patch) {
   }
   if ('translation' in patch || 'chorus' in patch || 'romaji' in patch) next.textConfirmed = false;
   next.confirmed = checks.every(key => next[key]);
-  return next;
+  return recordSources(next,line,'manual');
 }
 
 export function validateAnchors(lines, duration, previous = []) {
@@ -123,4 +153,35 @@ export function applyTimingProposal(review, proposal, duration) {
   }
   if (index !== proposal.cues.length) throw new Error('候选行数不一致');
   return {...review, lines:review.lines.map(line => changes.get(line.id) || line)};
+}
+
+// A saved, confirmed review stays intact on regeneration. This preview can
+// replace untouched import times only after an explicit user action.
+export function previewVocalLocations(review,generated,duration) {
+  const byId=new Map(generated.filter(g=>g.timing?.location).map(g=>[g.id,g]));
+  if(!byId.size) return null;
+  const lines=review.lines.map(row=>{
+    const next=byId.get(row.id), t=next?.timing;
+    if(!t?.valid || row.surface!==next.surface || row.startLocked || row.endLocked ||
+       row.startUs!==t.location.original.startUs || row.endUs!==t.location.original.endUs ||
+       !Number.isSafeInteger(t.startUs) || !Number.isSafeInteger(t.endUs) ||
+       t.startUs<0 || t.endUs>duration || t.startUs>=t.endUs ||
+       (row.startUs===t.startUs && row.endUs===t.endUs && JSON.stringify(row.words)===JSON.stringify(t.words))) return row;
+    const updated=editLine(row,{startUs:t.startUs,endUs:t.endUs,words:t.words});
+    if(next.mora && validMora(updated,next.mora)) updated.mora=next.mora;
+    return updated;
+  });
+  // Roll back just the conflicts with locked or manually edited neighbours.
+  let changed;
+  do {
+    changed=false;
+    for(let i=1;i<lines.length;i++){
+      if(lines[i-1].endUs==null || lines[i].startUs==null || lines[i-1].endUs<=lines[i].startUs) continue;
+      for(const j of [i-1,i]) if(lines[j]!==review.lines[j]) {
+        lines[j]=review.lines[j];
+        changed=true;
+      }
+    }
+  } while(changed);
+  return lines.some((row,i)=>row!==review.lines[i]) ? {...review,lines} : null;
 }

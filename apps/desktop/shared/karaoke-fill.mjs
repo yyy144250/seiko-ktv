@@ -83,15 +83,16 @@ function estimate(groups, start, end) {
   });
 }
 
-export function fillPlan(line, enabled=true) {
+export function fillPlan(line, enabled=true, mode='guarded') {
   const groups = singingGroups(line);
   const start = cs(line.startUs ?? 0), end = Math.max(start+1,cs(line.endUs ?? 0));
   const mapped = line.startUs != null && line.endUs > line.startUs
     ? fromWords(line.words,groups.map(g=>canonical(g.text)),start,end) : null;
   const windows = (mapped || estimate(groups,start,end)).map(([a,b])=>({startUs:a*10000,endUs:b*10000}));
-  if (enabled && line.mora && validMora(line,line.mora,groups)) {
-    line.mora.curves.forEach((curve,i)=>{if(curve.length)windows[i].curve=curve;});
-    return {groups,windows,source:'mora'};
+  const curves=enabled && moraCurves(line,mode,groups);
+  if (curves) {
+    curves.forEach((curve,i)=>{if(curve.length)windows[i].curve=curve;});
+    return {groups,windows,source:mode==='direct'?'direct':'mora'};
   }
   return {groups,windows,source:mapped?'words':'estimated'};
 }
@@ -112,12 +113,14 @@ export function moraKey(line) {
   return JSON.stringify([line.surface,(line.readings||[]).map(r=>[r.start,r.end,r.reading]),line.startUs,line.endUs]);
 }
 
-export function validMora(line, mora=line.mora, groups=singingGroups(line)) {
-  if (!mora || mora.key!==moraKey(line) || !Array.isArray(mora.curves) ||
-      mora.curves.length!==groups.length || !Number.isInteger(mora.count) || mora.count>256 ||
-      !Number.isInteger(mora.stable) || mora.stable<1 || mora.stable>mora.count) return false;
+// A direct take may be usable even when none of the guarded anchors survived.
+function validCurves(line, mora, groups, direct) {
+  const curves=direct?mora?.directCurves:mora?.curves;
+  if (!Array.isArray(curves) || mora.key!==moraKey(line) ||
+      curves.length!==groups.length || !Number.isInteger(mora.count) || mora.count<1 || mora.count>256 ||
+      !Number.isInteger(mora.stable) || mora.stable<(direct?0:1) || mora.stable>mora.count) return false;
   let previous=cs(line.startUs), count=0;
-  for (const [index,curve] of mora.curves.entries()) {
+  for (const [index,curve] of curves.entries()) {
     if (!Array.isArray(curve) || !curve.length && canonical(groups[index].text)) return false;
     for (const step of curve) {
       if (!Array.isArray(step) || step.length!==3 || !step.every(Number.isSafeInteger)) return false;
@@ -137,4 +140,17 @@ export function curveProgress(curve, nowCs) {
     total+=w;
   }
   return total ? done/total : 0;
+}
+
+export function moraCurves(line,mode='guarded',groups=singingGroups(line)) {
+  const direct=mode==='direct';
+  if(!validCurves(line,line.mora,groups,direct))return null;
+  return direct?line.mora.directCurves:line.mora.curves;
+}
+
+export function validMora(line,mora=line.mora) {
+  if(!mora || (!mora.curves && !mora.directCurves))return false;
+  const groups=singingGroups(line);
+  return (mora.curves===undefined || validCurves(line,mora,groups,false)) &&
+    (mora.directCurves===undefined || validCurves(line,mora,groups,true));
 }

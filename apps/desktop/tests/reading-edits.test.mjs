@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {applyReadingChoice,editReading,readingStatus} from '../shared/reading-edits.mjs';
@@ -13,12 +13,31 @@ const change={id:'x',surface:'星屑',word:'星屑',start:0,end:2,before:'ほし
   strong:true,reason:'supported',evidence:['a','b'].map(model=>({model,track:'original',vote:'candidate',
     margin:2,gain:1,candidateLogp:-.5}))};
 
-async function check(t,line,changes=[change]){
+async function check(t,line,changes=[change],includeConfirmed=false){
   const directory=await mkdtemp(path.join(tmpdir(),'reading-edits-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
-  return checkAudioReadings({lines:[line],directory,signal:new AbortController().signal,
-    runPython:(_,args)=>writeFile(args[1],JSON.stringify({checkedIds:['x'],checked:1,changes}))});
+  return checkAudioReadings({lines:[line],directory,includeConfirmed,signal:new AbortController().signal,
+    runPython:async (_,args)=>{
+      const [input]=JSON.parse(await readFile(args[0],'utf8'));
+      assert.equal(input.confirmed,includeConfirmed?false:line.confirmed);
+      assert.equal(input.readingsConfirmed,includeConfirmed?false:line.readingsConfirmed);
+      assert.deepEqual(input.readings,line.readings);
+      await writeFile(args[1],JSON.stringify({checkedIds:['x'],checked:1,changes}));
+    }});
 }
+
+test('manual recheck listens to confirmed rows without changing confirmations or bypassing span locks',async t=>{
+  for(const flags of [{confirmed:true},{readingsConfirmed:true}]){
+    const line={...row,...flags};
+    await assert.rejects(check(t,line),/不一致/);
+    const report=await check(t,line,[change],true);
+    assert.equal(report.checked,1);
+    assert.deepEqual(line,{...row,...flags});
+    assert.equal(correctDraft([line],report)[0],line);
+    assert.equal(applyReadingChoice([line],{kind:'batch',changes:report.changes})[0],line);
+    await assert.rejects(check(t,{...line,readings:[parts[0],{...parts[1],locked:true}]},[change],true),/不一致/);
+  }
+});
 
 test('whole-word corrections round trip original boundaries in a new draft and manual review',async t=>{
   const report=await check(t,row);

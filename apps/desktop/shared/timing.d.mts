@@ -10,3 +10,4 @@ export function fillLeadMs(value?: number): number;
 export function holdMs(value?: number): number;
 export function leadInMs(value?: number): number;
 export function displayRanges(lines: {startUs:number|null;endUs:number|null}[], setting?:number): {startUs:number|null;endUs:number|null;limited:boolean}[];
+export function timingHint(line:{surface:string;startUs:number|null;endUs:number|null},timing?:{startUs:number|null;endUs:number|null;issues:string[]}):string;

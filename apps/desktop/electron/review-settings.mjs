@@ -19,6 +19,7 @@ export const settingsSchema = fields({
   layout: choice('左右双句或单句居中。双句仍尊重段落、间奏和 pairWithNext', ['pair','single']),
   mode: choice('汉字上方注音或括号注音', ['ruby','parentheses']),
   audio: choice('导出音轨。伴奏须已生成或导入，与当前试听音轨独立', ['original','instrumental']),
+  moraMode: choice('guarded 按稳定起点校正，direct 直接用 SOFA。所选结果缺失时按词时间或读音估算',['guarded','direct']),
   moraEnabled: flag('启用已计算的精细音拍。缺少音拍时继续用词时间或估算'),
   karaoke: flag('按演唱时间渐进变色'),
   countdown: flag('仅在开场前奏至少 2 秒时显示 2 到 4 个圆点'),
@@ -98,7 +99,7 @@ export function previewAt(review, durationUs, atMs) {
     visible:(shown?.indexes??[]).map(i=>{
       const {id,surface,startUs,endUs,readings}=lines[i];
       const phase=startUs==null||endUs==null?'untimed':position<startUs?'upcoming':position<endUs?'singing':'finished';
-      const fillSource = review.karaoke===false ? 'off' : fillPlan(lines[i],review.moraEnabled!==false).source;
+      const fillSource = review.karaoke===false ? 'off' : fillPlan(lines[i],review.moraEnabled!==false,review.moraMode).source;
       const fillLeadMs = fillSource==='off' ? 0 : effectiveFillLeadMs(lines[i],shown,review.fillLeadMs);
       return {line:i+1,id,surface,readings,startUs,endUs,phase,fillSource,fillLeadMs};
     })};
