@@ -1,18 +1,12 @@
-# 文档导航
+# seiko 文档导航
 
-当前源码为 [v0.9.0](releases/v0.9.0.md)。参见[校对与预览](specs/review.md)、[CLI 和 MCP 操作指南](engineering/agent-control.md)、[对齐开发记录](engineering/v0.9.0-tasks.md)和[本版验证范围](engineering/validation/smart-alignment-v0.9.0.md)。下方早期记录保留当时的验证范围。
+**使用客户端**　[下载与安装](installation.md) · [跟着示例制作第一段字幕](quickstart.md) · [常见问题](faq.md) · [更新记录](../CHANGELOG.md)
 
-历史进展：[桌面验收记录](engineering/validation/desktop-2026-11-06.md)；新增[可变校对行与局部重试](adr/009-review-structure-and-local-retry.md)、[字幕输入和恢复](specs/input-recovery.md)。历史验证文档保留当时限制，当前状态优先阅读本轮记录和路线图。
+**使用 AI 助手**　[客户端操作说明](../apps/desktop/shared/client-guide.md) · [CLI 和 MCP 配置](engineering/agent-control.md)
 
-开发进度：已完成 [S0 第一轮部分验证](engineering/validation/s0-2026-11-04.md)和[真实 MV 分离、OCR、注音导出](engineering/validation/s0-2026-11-05.md)。其余文档仍描述目标架构，未因局部引擎可运行而全部标为已实现。
+**参与开发**　[搭建环境与测试](../CONTRIBUTING.md) · [评测工具](engineering/accuracy.md) · [打包和分发](engineering/release.md)
 
-最新纠正：画面 OCR 已移出产品方案，默认按普通无字幕 MV 设计。新增[纯音频听写验证](engineering/validation/audio-only-2026-11-05.md)：原音与人声均可生成草稿，但质量尚未达标。主线转为网站歌词获取、本地听写与声学对齐。
-
-最新进展：[歌词工作区与模型设置开发预览](engineering/validation/desktop-2026-11-05.md)已实现并完成构建、适配器测试与页面加载检查，完整 GUI 验收待完成。[来源与对齐后续实验](engineering/validation/lyrics-alignment-2026-11-05.md)记录 UtaTen 原型、large-v3、全曲对齐失败及依赖 ASR 窗口的细化结果。
-
-产品名已确定为 **seiko**。新增[素材确认与生成方案](specs/generation.md)以及[真实生成任务验证](engineering/validation/seiko-generation-2026-11-05.md)：素材检测、注音、分离成功，时间对齐部分失败并保留问题；校对编辑与成片界面继续接入。
-
-这套文档描述同一个 macOS 客户端。模块方案遵守架构和契约中的共同约定；有冲突时先更新决策记录，再调整受影响文档，不能由某个模块私自改变约定。
+[当前开发预览版 v0.13.0](releases/v0.13.0.md) 支持 macOS Apple Silicon 和 Windows x64。下方设计文档和验证报告保留了各阶段的目标与当时的限制。了解已发布的操作方式请先看[项目首页](../README.md)和对应版本说明。
 
 ## 建议阅读顺序
 
@@ -51,7 +45,7 @@
 ## 工程与迭代
 
 - [测试样本、质量门槛与验证矩阵](engineering/testing.md)
-- [macOS 打包、签名、分发与诊断](engineering/release.md)
+- [桌面端打包、签名、分发与诊断](engineering/release.md)
 - [v0.9.0 智能对齐开发清单与本地诊断](engineering/v0.9.0-tasks.md)
 - [实施里程碑与风险验证](engineering/roadmap.md)
 - [变更流程、兼容策略与文档维护](engineering/maintenance.md)
@@ -85,4 +79,9 @@ Schema 负责结构约束；跨字段、引用完整性、时间范围等语义�
 - [模块方案模板](templates/module-spec.md)
 - [ADR 模板](templates/adr.md)
 
-本轮由项目维护者统一负责全部文档。后续分工时在模块文档中填写负责人，不预设不存在的团队或排期。
+## 历史验证记录
+
+- [v0.9.0 分段对齐](engineering/validation/smart-alignment-v0.9.0.md) · [桌面验收](engineering/validation/desktop-2026-11-06.md)
+- [生成与导出](engineering/validation/seiko-generation-2026-11-05.md) · [歌词来源与对齐](engineering/validation/lyrics-alignment-2026-11-05.md)
+- [歌词工作区](engineering/validation/desktop-2026-11-05.md) · [纯音频听写](engineering/validation/audio-only-2026-11-05.md)
+- [早期基础验证](engineering/validation/s0-2026-11-04.md) · [早期分离、OCR 与导出实验](engineering/validation/s0-2026-11-05.md)。画面 OCR 实验不属于当前歌词导入流程。
